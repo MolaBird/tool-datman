@@ -1,0 +1,455 @@
+"""Filtering, ordering and the `Entries` list, exercised on stand-in entries."""
+
+from __future__ import annotations
+
+import sys
+import tempfile
+import webbrowser
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from datman import display
+from datman.query import COLUMNS, Entries, matches, select
+
+
+@dataclass
+class FakeEntry:
+    """Stands in for `datman.entry.Entry`: the documented members that query and display read."""
+
+    id: str
+    created: datetime
+    name: str = "scan"
+    project: str = "exp-lab"
+    author: str = "Ada Lovelace"
+    host: str = "LAB-PC"
+    tags: tuple[str, ...] = ()
+    priority: int = 0
+    notes: str = ""
+    meta: dict[str, Any] = field(default_factory=dict)
+    source: dict[str, Any] = field(default_factory=dict)
+    files: tuple[str, ...] = ()
+    size: int = 0
+    complete: bool = True
+    preview: Path | None = None
+    folder: Path = Path("/data/exp-lab/entry").absolute()
+    record: dict[str, Any] = field(default_factory=dict)
+
+
+def make(when: str, key: str, **fields: Any) -> FakeEntry:
+    """An entry created at the given local time, as datman itself records creation times."""
+    created = datetime.fromisoformat(when).astimezone()
+    return FakeEntry(id=f"{created:%Y%m%d-%H%M%S}-{key}", created=created, **fields)
+
+
+FINE = make(
+    "2026-12-16 21:58:06",
+    "k3f9",
+    name="Cavity scan fine",
+    tags=("good", "manual"),
+    notes="current tuned by hand",
+    meta={"lockin": {"time_constant_s": 0.3}, "points": 41, "device": "chip-7", "sweep_nm": [1550.0, 1551.0]},
+    files=("raw/trace.npy", "scan.csv"),
+    size=20_000,
+)
+RING = make(
+    "2026-12-17 09:00:00",
+    "b2b2",
+    name="Ring resonator",
+    author="Grace Hopper",
+    host="CRYO-1",
+    tags=("todo",),
+    priority=2,
+    meta={"points": 101, "fit": {"q": 120000.0, "ok": True}},
+)
+DARK = make(
+    "2026-12-15 12:00:00",
+    "c3c3",
+    name="Dark count",
+    tags=("bad",),
+    priority=-1,
+    notes="detector saturated",
+    meta={"points": 41, "fit": {"q": None}},
+)
+COARSE = make(
+    "2026-12-18 23:59:59",
+    "d4d4",
+    name="Cavity scan coarse",
+    tags=("good",),
+    priority=1,
+    notes="[2026-12-19 08:00 Ada Lovelace] repeat with finer steps",
+    meta={"power_mW": 1.5},
+)
+OLD = make("2026-11-02 08:00:00", "e5e5", name="November baseline", project="sim-ring")
+
+ALL = [FINE, RING, DARK, COARSE, OLD]
+VISIBLE = [RING, COARSE, FINE, OLD]  # the order of a search: priority first, then newest; DARK is hidden
+
+
+@pytest.fixture(autouse=True)
+def browser(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """No test opens a real browser: the addresses it would have shown are recorded instead."""
+    opened: list[str] = []
+
+    def record(url: str, *args: Any, **kwargs: Any) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(webbrowser, "open", record)
+    return opened
+
+
+# --- matches and select -------------------------------------------------------------------
+
+
+def test_without_filters_everything_but_hidden_entries_matches() -> None:
+    assert [matches(entry) for entry in ALL] == [True, True, False, True, True]
+    assert select(ALL) == VISIBLE
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("k3f9", [FINE]),  # id
+        ("RESONATOR", [RING]),  # name, in any case
+        ("sim-ring", [OLD]),  # project
+        ("hopper", [RING]),  # author
+        ("manual", [FINE]),  # tag
+        ("tuned by hand", [FINE]),  # notes
+        ("time_constant", [FINE]),  # metadata key
+        ("chip-7", [FINE]),  # metadata value
+        ("120000", [RING]),  # metadata value that is a number
+        ("points=41", [FINE]),  # key and value together
+        ("finer steps", [COARSE]),  # several words ...
+        ("cavity good", [COARSE, FINE]),  # ... that may sit in different fields ...
+        ("cavity todo", []),  # ... and must all be found
+        ("cav   GOOD\tscan", [COARSE, FINE]),
+        (["cavity", "GOOD"], [COARSE, FINE]),  # the words may also come as a list ...
+        (("finer steps", "coarse"), [COARSE]),
+        (101, [RING]),  # ... or as anything that has a text form
+        ("   ", VISIBLE),  # blank text filters nothing
+    ],
+)
+def test_text(text: Any, expected: list[FakeEntry]) -> None:
+    assert select(ALL, text=text) == expected
+
+
+def test_text_does_not_look_at_the_host() -> None:
+    assert select(ALL, text="cryo") == []
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected"),
+    [
+        ("good", [COARSE, FINE]),
+        ("GOOD", [COARSE, FINE]),
+        (["good", "manual"], [FINE]),  # every tag must be carried
+        ("good, manual", [FINE]),  # one text may list several
+        (("good", "bad"), []),
+        ("!good", [RING, OLD]),  # must be absent
+        ("-good", [RING, OLD]),
+        (["good", "!manual"], [COARSE]),
+        ("todo, -good", [RING]),
+        ("no-such-tag", []),
+        ("!no-such-tag", VISIBLE),
+        ([], VISIBLE),
+    ],
+)
+def test_tags(tags: Any, expected: list[FakeEntry]) -> None:
+    assert select(ALL, tags=tags) == expected
+
+
+@pytest.mark.parametrize(
+    ("since", "expected"),
+    [
+        (date(2026, 12, 17), [RING, COARSE]),
+        ("2026-12-17", [RING, COARSE]),
+        (datetime(2026, 12, 17, 9, 0, 0), [RING, COARSE]),  # the moment itself is included
+        ("2026-12-17T09:00:01", [COARSE]),
+        (FINE.created, [RING, COARSE, FINE]),
+        ("2027-01-01", []),
+    ],
+)
+def test_since(since: Any, expected: list[FakeEntry]) -> None:
+    assert select(ALL, since=since) == expected
+
+
+@pytest.mark.parametrize(
+    ("until", "expected"),
+    [
+        (date(2026, 12, 16), [FINE, OLD]),  # a bare date includes that whole day
+        ("2026-12-16", [FINE, OLD]),
+        (" 20261216 ", [FINE, OLD]),
+        (date(2026, 12, 18), VISIBLE),  # 23:59:59 still belongs to its day ...
+        (date(2026, 12, 17), [RING, FINE, OLD]),  # ... and not to the day before
+        ("2026-12-16T21:58:06", [FINE, OLD]),  # with a time of day: up to and including that moment
+        ("2026-12-16 21:58:05", [OLD]),
+        (datetime(2026, 12, 16), [OLD]),  # a datetime at midnight is a moment, not a day
+        (FINE.created, [FINE, OLD]),
+        ("2026-01-01", []),
+    ],
+)
+def test_until(until: Any, expected: list[FakeEntry]) -> None:
+    assert select(ALL, until=until) == expected
+
+
+def test_a_bare_date_until_ends_with_its_last_second() -> None:
+    last, next_day = make("2026-12-18 23:59:59", "aaaa"), make("2026-12-19 00:00:00", "bbbb")
+    for until in ("2026-12-18", date(2026, 12, 18)):
+        assert matches(last, until=until)
+        assert not matches(next_day, until=until)
+    assert matches(next_day, since="2026-12-19") and not matches(last, since="2026-12-19")
+
+
+def test_times_are_compared_as_moments_across_utc_offsets() -> None:
+    created = datetime(2026, 12, 16, 21, 58, 6, tzinfo=timezone(timedelta(hours=-7)))
+    entry = FakeEntry(id="20261216-215806-k3f9", created=created)
+    assert matches(entry, since="2026-12-17T04:58:06+00:00", until="2026-12-17T04:58:06+00:00")
+    assert not matches(entry, since="2026-12-17T04:58:07+00:00")
+    assert not matches(entry, until="2026-12-17T04:58:05+00:00")
+
+
+def test_since_and_until_reject_what_is_not_a_time() -> None:
+    with pytest.raises(ValueError):
+        matches(FINE, since="yesterday")
+    with pytest.raises(ValueError):
+        matches(FINE, until="2026-13-45")
+
+
+def test_author_and_host_are_exact_but_caseless() -> None:
+    assert select(ALL, author="grace hopper") == [RING]
+    assert select(ALL, author="Grace") == []
+    assert select(ALL, host="cryo-1") == [RING]
+    assert select(ALL, host="CRYO") == []
+    assert select(ALL, author="ADA LOVELACE", host="lab-pc") == [COARSE, FINE, OLD]
+
+
+def test_name_is_a_caseless_substring() -> None:
+    assert select(ALL, name="cavity SCAN") == [COARSE, FINE]
+    assert select(ALL, name="scan cavity") == []  # one fragment, not a set of words
+    assert select(ALL, name="e") == VISIBLE
+
+
+def test_where_callable_decides_on_the_entry() -> None:
+    assert select(ALL, where=lambda entry: entry.meta.get("points", 0) > 50) == [RING]
+    assert select(ALL, where=lambda entry: entry.project.startswith("sim-")) == [OLD]
+    assert select(ALL, where=lambda entry: None) == []  # any falsy answer rejects
+
+
+@pytest.mark.parametrize(
+    ("where", "expected"),
+    [
+        ({"points": 41}, [FINE]),  # a value: equality
+        ({"points": 41.0}, [FINE]),
+        ({"device": "chip-7"}, [FINE]),
+        ({"lockin.time_constant_s": 0.3}, [FINE]),  # dotted path into nested metadata
+        ({"lockin": {"time_constant_s": 0.3}}, [FINE]),
+        ({"sweep_nm": (1550.0, 1551.0)}, [FINE]),  # compared as stored: a tuple equals the saved list
+        ({"sweep_nm.1": 1551.0}, [FINE]),
+        ({"points": lambda value: value > 50}, [RING]),  # a predicate on the value
+        ({"points": lambda value: value < 50}, [FINE]),
+        ({"fit.ok": True, "points": 101}, [RING]),  # every condition must hold
+        ({"fit.ok": True, "points": 41}, []),
+        ({"no.such.path": lambda value: True}, []),  # a missing path never matches ...
+        ({"no.such.path": None}, []),  # ... not even a wanted None
+        ({"points.deeper": 41}, []),
+        ({}, VISIBLE),
+    ],
+)
+def test_where_mapping(where: dict[str, Any], expected: list[FakeEntry]) -> None:
+    assert select(ALL, where=where) == expected
+
+
+def test_where_mapping_finds_a_stored_null() -> None:
+    assert select(ALL, where={"fit.q": None}, hidden=True) == [DARK]
+    assert select(ALL, where={"fit.q": lambda value: value is None}, hidden=True) == [DARK]
+
+
+def test_where_must_be_a_callable_or_a_mapping() -> None:
+    with pytest.raises(TypeError, match="where"):
+        matches(FINE, where="points=41")  # type: ignore[arg-type]
+
+
+def test_hidden_entries_are_left_out_unless_asked_for() -> None:
+    assert not matches(DARK)
+    assert matches(DARK, hidden=True)
+    assert select(ALL, text="saturated") == []
+    assert select(ALL, text="saturated", hidden=True) == [DARK]
+    assert select(ALL, hidden=True) == [*VISIBLE, DARK]
+
+
+def test_min_priority() -> None:
+    assert select(ALL, min_priority=1) == [RING, COARSE]
+    assert select(ALL, min_priority=2) == [RING]
+    assert select(ALL, min_priority=3) == []
+    assert select(ALL, min_priority=0) == VISIBLE
+    assert select(ALL, min_priority=-1) == VISIBLE  # hidden entries still need hidden=True
+    assert select(ALL, min_priority=-1, hidden=True) == [*VISIBLE, DARK]
+    assert select(ALL, min_priority=0, hidden=True) == VISIBLE
+
+
+def test_filters_combine() -> None:
+    assert select(ALL, text="cavity", tags="good", since="2026-12-17") == [COARSE]
+    assert select(ALL, text="cavity", tags="good", until="2026-12-17", where={"points": 41}) == [FINE]
+    assert select(ALL, name="scan", author="ada lovelace", min_priority=1, tags="!manual") == [COARSE]
+    assert select(ALL, name="scan", author="grace hopper") == []
+
+
+def test_select_orders_by_priority_then_newest_whatever_the_input_order() -> None:
+    expected = [*VISIBLE, DARK]
+    assert select(ALL, hidden=True) == expected
+    assert select(reversed(ALL), hidden=True) == expected
+    assert select(sorted(ALL, key=lambda entry: entry.name), hidden=True) == expected
+
+
+def test_entries_of_one_second_come_in_a_fixed_order() -> None:
+    twins = [make("2026-12-16 10:00:00", key) for key in ("aaaa", "zzzz", "mmmm")]
+    assert [entry.id[-4:] for entry in select(twins)] == ["zzzz", "mmmm", "aaaa"]
+    assert select(reversed(twins)) == select(twins)
+
+
+def test_limit_applies_after_sorting() -> None:
+    assert select(ALL, limit=2) == [RING, COARSE]
+    assert select(reversed(ALL), limit=1) == [RING]
+    assert select(ALL, limit=99) == VISIBLE
+    assert select(ALL, limit=0) == []
+    assert select(ALL, tags="good", limit=1) == [COARSE]
+    with pytest.raises(ValueError, match="limit"):
+        select(ALL, limit=-1)
+
+
+def test_select_gives_entries_from_any_iterable() -> None:
+    found = select(entry for entry in ALL)
+    assert type(found) is Entries
+    assert type(select(ALL, limit=2)) is Entries
+    assert type(select([])) is Entries and select([]) == []
+
+
+def test_select_agrees_with_matches() -> None:
+    several: list[dict[str, Any]] = [{"text": "cavity"}, {"tags": "!good"}, {"until": "2026-12-16"}, {"hidden": True}]
+    for filters in several:
+        assert set(map(id, select(ALL, **filters))) == {id(entry) for entry in ALL if matches(entry, **filters)}
+
+
+def test_an_unknown_filter_is_an_error_even_without_entries() -> None:
+    with pytest.raises(TypeError, match="tag"):
+        select([], tag="good")
+    with pytest.raises(TypeError):
+        matches(FINE, tag="good")  # type: ignore[call-arg]
+
+
+# --- Entries ------------------------------------------------------------------------------
+
+
+def test_entries_is_a_list_whose_slices_stay_entries() -> None:
+    found = select(ALL)
+    assert isinstance(found, list) and len(found) == 4
+    assert found[0] is RING and found[-1] is OLD
+    assert type(found[1:3]) is Entries and found[1:3] == [COARSE, FINE]
+    assert type(found[::-1]) is Entries and found[::-1][0] is OLD
+    assert [entry.name for entry in found][:2] == ["Ring resonator", "Cavity scan coarse"]
+    found.append(DARK)
+    found.sort(key=lambda entry: entry.created)
+    assert found == [OLD, DARK, FINE, RING, COARSE]
+
+
+def test_repr_is_the_table_followed_by_a_count() -> None:
+    found = select(ALL)
+    assert repr(found) == display.entries_table(found) + "\n4 entries"
+    assert str(found) == repr(found)
+    assert repr(found[:1]) == display.entries_table([RING]) + "\n1 entry"
+    assert repr(Entries()) == "no entries"
+
+
+def test_repr_html_is_the_notebook_gallery() -> None:
+    found = select(ALL)
+    assert found._repr_html_() == display.entries_html(found)
+    assert "no entries" in Entries()._repr_html_()
+
+
+def test_rows_are_flat_dicts() -> None:
+    ring, coarse, fine, old = select(ALL).rows()
+    assert tuple(fine)[: len(COLUMNS)] == COLUMNS
+    assert " ".join(COLUMNS) == "id name project created author host tags priority notes size files"
+    assert fine == {
+        "id": FINE.id,
+        "name": "Cavity scan fine",
+        "project": "exp-lab",
+        "created": FINE.created,
+        "author": "Ada Lovelace",
+        "host": "LAB-PC",
+        "tags": ["good", "manual"],
+        "priority": 0,
+        "notes": "current tuned by hand",
+        "size": 20_000,
+        "files": ["raw/trace.npy", "scan.csv"],
+        "meta.lockin.time_constant_s": 0.3,
+        "meta.points": 41,
+        "meta.device": "chip-7",
+        "meta.sweep_nm": [1550.0, 1551.0],
+    }
+    assert ring["meta.fit.q"] == 120000.0 and ring["meta.fit.ok"] is True and ring["priority"] == 2
+    assert coarse["meta.power_mW"] == 1.5
+    assert tuple(old) == COLUMNS  # no metadata: only the common fields
+    assert Entries().rows() == []
+
+
+def test_frame_wraps_the_rows() -> None:
+    pandas = pytest.importorskip("pandas")
+    frame = select(ALL).frame()
+    assert isinstance(frame, pandas.DataFrame) and len(frame) == 4
+    assert list(frame.columns[: len(COLUMNS)]) == list(COLUMNS)
+    assert list(frame["id"]) == [entry.id for entry in VISIBLE]
+    assert list(frame["priority"]) == [2, 1, 0, 0]
+    assert frame["meta.points"].iloc[0] == 101 and frame["meta.points"].iloc[2] == 41
+    assert pandas.isna(frame["meta.points"].iloc[3])  # an entry without that metadata
+    assert frame["created"].iloc[2] == FINE.created
+    assert frame["tags"].iloc[2] == ["good", "manual"]
+
+
+def test_frame_of_nothing_keeps_the_common_columns() -> None:
+    pytest.importorskip("pandas")
+    frame = Entries().frame()
+    assert len(frame) == 0 and list(frame.columns) == list(COLUMNS)
+
+
+def test_frame_says_clearly_when_pandas_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "pandas", None)  # makes `import pandas` fail
+    with pytest.raises(ImportError, match="needs pandas"):
+        select(ALL).frame()
+    assert len(select(ALL).rows()) == 4  # the plain rows need no pandas
+
+
+def test_gallery_writes_the_page_and_returns_its_path(tmp_path: Path, browser: list[str]) -> None:
+    found, target = select(ALL), tmp_path / "gallery.html"
+    assert found.gallery(target, open_browser=False) == target
+    assert target.read_text(encoding="utf-8") == display.gallery_page(found)
+    assert found.gallery(str(tmp_path / "again.html"), open_browser=False) == tmp_path / "again.html"
+    assert browser == []
+
+
+def test_gallery_defaults_to_a_new_file_in_the_temp_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, browser: list[str]
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    first = select(ALL).gallery(open_browser=False)
+    second = select(ALL).gallery(open_browser=False)
+    assert first.parent == tmp_path and first.suffix == ".html" and first != second
+    assert first.read_text(encoding="utf-8").startswith("<!DOCTYPE html>")
+    assert browser == []
+
+
+def test_gallery_opens_the_browser_when_asked(tmp_path: Path, browser: list[str]) -> None:
+    page = select(ALL).gallery(tmp_path / "gallery.html")
+    assert browser == [page.as_uri()]
+    assert page.is_file()
+
+
+def test_gallery_keeps_text_of_any_script_intact(tmp_path: Path) -> None:
+    entry = make("2026-12-16 10:00:00", "aaaa", name="腔扫描 ★ naïve", notes="温度稳定")
+    page = Entries([entry]).gallery(tmp_path / "gallery.html", open_browser=False)
+    text = page.read_text(encoding="utf-8")
+    assert "腔扫描 ★ naïve" in text and "温度稳定" in text

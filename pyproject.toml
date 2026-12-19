@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "datman"
+dynamic = ["version"]
+description = "Sealed, searchable storage for research data: one folder per entry, mirrored to a backed-up remote."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest", "numpy", "pandas", "matplotlib"]
+
+[project.scripts]
+datman = "datman.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "datman.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -1,0 +1,6 @@
+# Development environment. datman itself has no runtime dependencies.
+-e .
+pytest
+numpy
+pandas
+matplotlib

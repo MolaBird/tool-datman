@@ -1,0 +1,643 @@
+"""The `datman` command: a thin layer over the functions of the `datman` package.
+
+    datman setup                 once per computer: where the data lives and who you are
+    datman ls cavity -t good     find entries; show, open, note, tag, star and hide work on one
+    datman sync                  catch up with the remote after working offline
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+import warnings
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from ._util import human_size, parse_time, walk_files, whoami
+from .errors import AmbiguousId, ConfigError, DatmanError, DatmanWarning, EntryNotFound
+
+if TYPE_CHECKING:
+    from .config import Config
+    from .draft import Draft
+    from .entry import Entry
+    from .query import Entries
+
+REPOSITORY = "git+https://github.com/<your-user>/datman.git"
+OVERRIDES = ("DATMAN_LOCAL", "DATMAN_REMOTE", "DATMAN_AUTHOR", "DATMAN_PROJECT")
+
+Command = Callable[[argparse.Namespace], int]
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the `datman` command and return its exit status."""
+    _safe_output()
+    parser = _parser()
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as stop:  # argparse has printed the help, the version, or what is wrong with the arguments
+        return stop.code if isinstance(stop.code, int) else int(stop.code is not None)
+    if not hasattr(args, "run"):
+        parser.print_help()
+        return 0
+    try:
+        with _plain_warnings():
+            return args.run(args)
+    except DatmanError as error:
+        print(f"datman: {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("datman: interrupted", file=sys.stderr)
+        return 130
+
+
+# --- the commands and their arguments -----------------------------------------------------
+
+
+def _parser() -> argparse.ArgumentParser:
+    import datman
+
+    parser = argparse.ArgumentParser(
+        prog="datman",
+        description="Sealed, searchable storage for research data.",
+        epilog="`datman COMMAND -h` explains one command. An ID may be shortened to its first characters.",
+    )
+    parser.add_argument("--version", action="version", version=f"datman {datman.__version__}")
+    commands = parser.add_subparsers(title="commands", metavar="COMMAND")
+
+    def command(name: str, run: Command, summary: str) -> argparse.ArgumentParser:
+        sub = commands.add_parser(name, help=summary, description=summary[0].upper() + summary[1:] + ".")
+        sub.set_defaults(run=run)
+        return sub
+
+    def entry_command(name: str, run: Command, summary: str) -> argparse.ArgumentParser:
+        sub = command(name, run, summary)
+        sub.add_argument("id", metavar="ID", help="entry id, or enough of its first characters")
+        return sub
+
+    sub = command("setup", _setup, "set up this computer: the data folders and your name")
+    sub.add_argument("--local", metavar="PATH", help="data folder on this computer")
+    remote = sub.add_mutually_exclusive_group()
+    remote.add_argument("--remote", metavar="PATH", help="data folder on the backed-up network drive")
+    remote.add_argument("--no-remote", action="store_true", help="keep the data on this computer only")
+    sub.add_argument("--author", metavar="NAME", help="your name, written into every entry")
+
+    command("status", _status, "show the configuration and what is stored")
+
+    sub = command("ls", _ls, "list entries: the important ones first, then the newest")
+    _add_filters(sub, limit=30)
+
+    entry_command("show", _show, "show everything about one entry")
+    entry_command("open", _open, "open the folder of an entry in the file manager")
+
+    sub = entry_command("note", _note, "add a note to an entry")
+    sub.add_argument("text", nargs="+", metavar="TEXT", help="the note")
+    sub = entry_command("tag", _tag, "add tags to an entry")
+    sub.add_argument("tags", nargs="+", metavar="TAG")
+    sub = entry_command("untag", _untag, "remove tags from an entry")
+    sub.add_argument("tags", nargs="+", metavar="TAG")
+
+    sub = command("star", _star, "mark entries as important (priority 1): they are listed first")
+    sub.add_argument("ids", nargs="+", metavar="ID")
+    sub = command("hide", _hide, "mark entries as abandoned (priority -1): they are no longer listed")
+    sub.add_argument("ids", nargs="+", metavar="ID")
+    sub = entry_command("priority", _priority, "set the priority of an entry")
+    sub.add_argument("level", type=int, metavar="LEVEL", help="above 0: important, 0: normal, below 0: hidden")
+
+    sub = command("sync", _sync, "bring this computer and the remote in step")
+    _add_scope(sub, usual="every project")
+    sub.add_argument("--deep", action="store_true", help="compare every entry instead of trusting the folder times")
+    sub.add_argument(
+        "--pull",
+        choices=("stubs", "full", "none"),
+        default="stubs",
+        help="what to bring here of entries made elsewhere: record and preview (default), everything, or nothing",
+    )
+
+    entry_command("fetch", _fetch, "bring the data files of an entry to this computer")
+
+    sub = command("verify", _verify, "check entries against their checksums")
+    _add_scope(sub)
+    sub.add_argument("--remote", action="store_true", help="check the copies on the remote instead")
+    sub.add_argument("--quick", action="store_true", help="compare file sizes only, without reading the files")
+
+    sub = command("drafts", _drafts, "list entries that were started but never sealed")
+    action = sub.add_mutually_exclusive_group()
+    action.add_argument("--seal", metavar="ID", help="seal this draft as it is")
+    action.add_argument("--discard", metavar="ID", help="delete this draft and the files in it")
+    sub.add_argument("-y", "--yes", action="store_true", help="discard without asking")
+
+    sub = command("gallery", _gallery, "write a page with the previews of the entries and open it")
+    _add_filters(sub, limit=None)
+    sub.add_argument("-o", "--output", metavar="FILE", help="where to write the page (default: a temporary file)")
+
+    command("update", _update, "install the newest datman from where this one came from")
+    return parser
+
+
+def _add_scope(sub: argparse.ArgumentParser, usual: str = "the project of the current folder") -> None:
+    scope = sub.add_mutually_exclusive_group()
+    scope.add_argument("-p", "--project", metavar="PROJECT", help=f"only this project (default: {usual})")
+    scope.add_argument("-A", "--all-projects", action="store_true", help="every project")
+
+
+def _add_filters(sub: argparse.ArgumentParser, limit: int | None) -> None:
+    most = f"default {limit}" if limit else "default: all"
+    sub.add_argument("text", nargs="*", metavar="TEXT", help="words that must all occur in the id, name, tags, notes or metadata")
+    _add_scope(sub)
+    sub.add_argument("-t", "--tag", action="append", default=[], metavar="TAG", help="carrying this tag; '!TAG': not carrying it")
+    sub.add_argument("--since", type=_moment, metavar="D", help="created at or after, e.g. 2026-12-16 or 2026-12-16T21:30")
+    sub.add_argument("--until", type=_moment, metavar="D", help="created up to this day (all of it) or time")
+    sub.add_argument("--author", metavar="A", help="saved by this author")
+    sub.add_argument("--hidden", action="store_true", help="include hidden entries (priority below 0)")
+    sub.add_argument("--starred", action="store_true", help="only important entries (priority 1 or higher)")
+    sub.add_argument("-n", "--limit", type=_count, default=limit, metavar="N", help=f"at most N entries, 0 for all ({most})")
+    sub.add_argument("--remote", action="store_true", help="also look on the remote, not only on this computer")
+
+
+def _moment(text: str) -> str:
+    """A date or time as typed; checked here so that a typo is reported as a wrong argument."""
+    try:
+        parse_time(text)
+    except (ValueError, OverflowError, OSError):
+        raise argparse.ArgumentTypeError(f"{text!r} is not a date or time like 2026-12-16 or 2026-12-16T21:30") from None
+    return text
+
+
+def _count(text: str) -> int:
+    if not text.isdecimal():
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of entries")
+    return int(text)
+
+
+def _scope(args: argparse.Namespace) -> str | None:
+    return "*" if args.all_projects else args.project
+
+
+# --- finding and showing ------------------------------------------------------------------
+
+
+def _find(args: argparse.Namespace) -> Entries:
+    import datman
+
+    return datman.find(
+        " ".join(args.text) or None,
+        project=_scope(args),
+        tags=args.tag or None,
+        since=args.since,
+        until=args.until,
+        author=args.author,
+        hidden=args.hidden,
+        min_priority=1 if args.starred else None,
+        limit=args.limit or None,
+        root="all" if args.remote else "local",
+    )
+
+
+def _ls(args: argparse.Namespace) -> int:
+    from datman import display
+
+    entries = _find(args)
+    print(display.entries_table(entries))
+    if args.limit and len(entries) == args.limit:
+        print(f"(the first {args.limit}: -n N lists more, -n 0 all)")
+    return 0
+
+
+def _show(args: argparse.Namespace) -> int:
+    import datman
+    from datman import display
+
+    print(display.entry_text(datman.get(args.id)))
+    return 0
+
+
+def _open(args: argparse.Namespace) -> int:
+    import datman
+
+    folder = datman.get(args.id).folder
+    print(folder)
+    _open_path(folder)
+    return 0
+
+
+def _gallery(args: argparse.Namespace) -> int:
+    entries = _find(args)
+    page = entries.gallery(args.output, open_browser=False)
+    print(f"{len(entries)} {'entry' if len(entries) == 1 else 'entries'} in {page}")
+    _open_path(page)
+    return 0
+
+
+def _open_path(path: Path) -> None:
+    """Hand a folder or file to the program the system opens it with."""
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)
+        else:
+            subprocess.run(["open" if sys.platform == "darwin" else "xdg-open", str(path)], check=True)
+    except (OSError, subprocess.CalledProcessError) as error:
+        raise DatmanError(f"cannot open {path}: {error}") from None
+
+
+# --- annotating ---------------------------------------------------------------------------
+
+
+def _note(args: argparse.Namespace) -> int:
+    import datman
+
+    return _changed(datman.get(args.id).note(" ".join(args.text)))
+
+
+def _tag(args: argparse.Namespace) -> int:
+    import datman
+
+    return _changed(datman.get(args.id).tag(*args.tags))
+
+
+def _untag(args: argparse.Namespace) -> int:
+    import datman
+
+    return _changed(datman.get(args.id).untag(*args.tags))
+
+
+def _star(args: argparse.Namespace) -> int:
+    return _set_priority(args.ids, 1)
+
+
+def _hide(args: argparse.Namespace) -> int:
+    return _set_priority(args.ids, -1)
+
+
+def _priority(args: argparse.Namespace) -> int:
+    return _set_priority([args.id], args.level)
+
+
+def _set_priority(idents: list[str], level: int) -> int:
+    import datman
+
+    entries = [datman.get(ident) for ident in idents]  # every id must be right before anything is changed
+    for entry in entries:
+        _changed(entry.set_priority(level))
+    return 0
+
+
+def _changed(entry: Entry) -> int:
+    """Show an entry as it is now, which also confirms what a shortened id was taken for."""
+    from datman import display
+
+    print(display.entry_line(entry))
+    return 0
+
+
+# --- the two roots ------------------------------------------------------------------------
+
+
+def _sync(args: argparse.Namespace) -> int:
+    import datman
+
+    def show(action: str, entry_id: str) -> None:
+        print(f"{action:<9}{entry_id}", flush=True)
+
+    report = datman.sync(project=_scope(args), pull=args.pull, deep=args.deep, on_event=show)
+    print(report)
+    return 0 if report.ok else 1
+
+
+def _fetch(args: argparse.Namespace) -> int:
+    import datman
+
+    entry = datman.fetch(args.id)
+    _changed(entry)
+    print(f"the data is in {entry.folder}")
+    return 0
+
+
+def _verify(args: argparse.Namespace) -> int:
+    import datman
+
+    found = datman.verify(project=_scope(args), root="remote" if args.remote else "local", deep=not args.quick)
+    damaged = {entry_id: problems for entry_id, problems in found.items() if problems}
+    for entry_id, problems in damaged.items():
+        print(entry_id)
+        for problem in problems:
+            print(f"  {problem}")
+    if damaged:
+        print(f"problems in {len(damaged)} {'entry' if len(damaged) == 1 else 'entries'}")
+        return 1
+    print("no problems found" + (" (sizes only: without --quick every file is read and compared)" if args.quick else ""))
+    return 0
+
+
+def _status(args: argparse.Namespace) -> int:
+    import datman
+
+    for label, text in _status_rows(datman.status()):
+        print(f"{label:<9} {text}".rstrip())
+    return 0
+
+
+def _status_rows(status: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """A label and a text for every line of `datman status`. What this command does not know is shown as it comes."""
+    left = dict(status)
+    has_remote = bool(left.get("remote"))
+    rows = [(key, _plain(left.pop(key))) for key in ("config", "author", "host") if key in left]
+    if "local" in left:
+        rows.append(("local", _root_text(left.pop("local"), left.pop("local_ready", None), "not set: run `datman setup`")))
+    if "remote" in left:
+        rows.append(("remote", _root_text(left.pop("remote"), left.pop("remote_ready", None), "none")))
+    if "mirror" in left:
+        mirror = left.pop("mirror")
+        if has_remote:
+            rows.append(("mirror", "on: an entry is copied to the remote when it is saved" if mirror else "off: `datman sync` copies"))
+    if "project" in left:
+        rows.append(("project", str(left.pop("project") or "none found for this folder")))
+    if isinstance(left.get("entries"), Mapping):
+        counts = left.pop("entries")
+        total = str(sum(counts.values()))
+        rows.append(("entries", f"{total} on this computer"))
+        rows += [("", f"{count:>{len(total)}}  {project}") for project, count in sorted(counts.items())]
+    if isinstance(left.get("drafts"), int):
+        drafts = left.pop("drafts")
+        rows.append(("drafts", f"{drafts} unfinished: `datman drafts` lists them" if drafts else "none"))
+    if "unsynced" in left:
+        rows.append(("unsynced", _unsynced_text(left.pop("unsynced"), has_remote)))
+    return rows + [(str(key).replace("_", " "), _plain(value)) for key, value in left.items()]
+
+
+def _root_text(folder: Any, ready: bool | None, missing: str) -> str:
+    if not folder:
+        return missing
+    if ready is None:
+        return str(folder)
+    return f"{folder}  ({'ready' if ready else 'not reachable, or not set up: `datman setup`'})"
+
+
+def _unsynced_text(count: int | None, has_remote: bool) -> str:
+    if not has_remote:
+        return "there is no remote"
+    if count is None:
+        return "unknown while the remote cannot be reached"
+    return f"{count} not on the remote yet: `datman sync`" if count else "none: everything is on the remote"
+
+
+def _plain(value: Any) -> str:
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if value is None:
+        return "-"
+    if isinstance(value, Mapping):
+        return ", ".join(f"{key}: {_plain(item)}" for key, item in value.items()) or "-"
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return ", ".join(_plain(item) for item in value) or "-"
+    return str(value)
+
+
+# --- drafts -------------------------------------------------------------------------------
+
+
+def _drafts(args: argparse.Namespace) -> int:
+    import datman
+
+    if args.seal is not None:
+        entry = _draft(args.seal).seal()
+        _changed(entry)
+        print(f"sealed in {entry.folder}")
+        return 0
+    if args.discard is not None:
+        return _discard(_draft(args.discard), args.yes)
+    drafts = datman.drafts(project="*")
+    for draft in drafts:
+        print(_draft_line(draft))
+        print(f"    {draft.folder}")
+    if drafts:
+        print("`datman drafts --seal ID` keeps one as an entry, `--discard ID` deletes it")
+    else:
+        print("no unfinished drafts")
+    return 0
+
+
+def _draft(ident: str) -> Draft:
+    """The unfinished draft with this id, a unique beginning of it, or this folder name."""
+    import datman
+
+    ident = ident.strip()
+    found = [draft for draft in datman.drafts(project="*") if draft.id.startswith(ident) or draft.folder.name == ident]
+    if not ident or not found:
+        raise EntryNotFound(f"no draft matches {ident!r}: `datman drafts` lists them")
+    if len(found) > 1:
+        raise AmbiguousId(f"{ident!r} matches {len(found)} drafts: give more characters")
+    return found[0]
+
+
+def _draft_line(draft: Draft) -> str:
+    files = walk_files(draft.data)
+    size = human_size(sum(path.stat().st_size for _name, path in files))
+    content = f"{len(files)} file{'' if len(files) == 1 else 's'}, {size}" if files else "no files"
+    return f"{draft.id}  {draft.created:%Y-%m-%d %H:%M}  {draft.project}  {draft.name}  ({content})"
+
+
+def _discard(draft: Draft, sure: bool) -> int:
+    print(_draft_line(draft))
+    if not sure and not _confirmed(f"Delete this draft and the files in {draft.folder}?"):
+        print("nothing was deleted (--yes discards without asking)")
+        return 1
+    draft.discard()
+    print("discarded")
+    return 0
+
+
+def _confirmed(question: str) -> bool:
+    try:
+        return input(f"{question} [y/N] ").strip().lower() in ("y", "yes")
+    except EOFError:  # nobody is there to answer
+        return False
+
+
+# --- setup --------------------------------------------------------------------------------
+
+
+def _setup(args: argparse.Namespace) -> int:
+    from datman.config import save_config
+    from datman.roots import init_root
+
+    current = _stored_config()
+    asking = _interactive()
+    if asking and not (args.local and (args.remote or args.no_remote) and args.author):
+        print("Enter keeps the value in [brackets].")
+    try:
+        local = _folder(args.local) if args.local else _ask_folder("Data folder on this computer", current.local, asking)
+        if local is None:
+            raise DatmanError("setup needs the data folder of this computer: datman setup --local PATH")
+        if args.no_remote:
+            remote = None
+        elif args.remote:
+            remote = _folder(args.remote)
+        else:
+            remote = _ask_folder("Data folder on the network drive ('none': no remote)", current.remote, asking)
+        author = args.author or (_ask("Your name", current.author or whoami()[0]) if asking else current.author)
+    except EOFError:
+        raise DatmanError("setup was cancelled: nothing has changed") from None
+
+    signature = author or whoami()[0]
+    init_root(local, author=signature)
+    trouble = _mark_remote(remote, signature) if remote else ""
+    path = save_config(dataclasses.replace(current, local=local, remote=remote, author=author))
+
+    print("datman is set up on this computer")
+    print(f"  config  {path}")
+    print(f"  local   {local}")
+    print(f"  remote  {remote or 'none: the data stays on this computer'}")
+    print(f"  author  {author or signature + ' (your login name)'}")
+    if trouble:
+        print(f"{remote} {trouble}.")
+        print("It is stored as the remote all the same; until it is set up, entries stay on this computer.")
+        print("Once the folder is there, run `datman setup` again and then `datman sync`.")
+    return 0
+
+
+def _stored_config() -> Config:
+    """The configuration file as it is: without the DATMAN_* variables of this shell, which must not end up in it."""
+    from datman.config import Config, load_config
+
+    shell = {name: os.environ.pop(name) for name in OVERRIDES if name in os.environ}
+    try:
+        return load_config()
+    except ConfigError as error:  # setup is how a broken file gets repaired
+        print(f"datman: {error}; starting from scratch", file=sys.stderr)
+        return Config()
+    finally:
+        os.environ.update(shell)
+
+
+def _interactive() -> bool:
+    """Whether questions can be asked: only when a person sits at a terminal."""
+    return sys.stdin is not None and sys.stdin.isatty()
+
+
+def _ask(question: str, default: str = "") -> str:
+    answer = input(f"{question} [{default}]: " if default else f"{question}: ")
+    return answer.strip().strip("\"'").strip() or default
+
+
+def _ask_folder(question: str, current: Path | None, asking: bool) -> Path | None:
+    """The folder typed in reply: the current one for an empty reply, None for 'none'. Without asking, the current one."""
+    if not asking:
+        return current
+    answer = _ask(question, str(current) if current else "")
+    return None if answer.lower() in ("", "none", "-") else _folder(answer)
+
+
+def _folder(text: str) -> Path:
+    """A folder as typed, made absolute. Not resolved: a mapped network drive keeps its letter."""
+    return Path(os.path.abspath(os.path.expandvars(os.path.expanduser(text.strip().strip("\"'")))))
+
+
+def _mark_remote(remote: Path, author: str) -> str:
+    """Initialise the remote if it is there. Returns what is wrong with it, '' when it is ready."""
+    from datman.roots import init_root
+
+    try:
+        if not remote.is_dir():
+            return "does not exist (is the drive connected?) and was not created"
+        init_root(remote, author=author)
+    except (OSError, DatmanError) as error:
+        return f"could not be set up ({error})"
+    return ""
+
+
+# --- update -------------------------------------------------------------------------------
+
+
+def _update(args: argparse.Namespace) -> int:
+    origin = _direct_url() or {}
+    url = str(origin.get("url") or "")
+    if url and isinstance(origin.get("vcs_info"), Mapping):
+        source = f"{origin['vcs_info'].get('vcs') or 'git'}+{url}"
+        print(f"updating datman from {source}", flush=True)
+        status = _run(_pip_install(source))
+        print("datman was not updated: see above" if status else "datman is up to date: restart running notebooks to use it")
+        return status
+    if url and isinstance(origin.get("dir_info"), Mapping):
+        folder = _local_path(url)
+        if origin["dir_info"].get("editable"):
+            print(f"datman is installed in editable mode from {folder}: it already tracks that folder.")
+            print("To update it, run `git pull` there.")
+            return 0
+        print(f"datman was installed as a copy of {folder}. To update it, run `git pull` there and then")
+        print(f"  {subprocess.list2cmdline(_pip_install(folder))}")
+        return 1
+    print("datman does not know where it was installed from. To get the newest version from its repository:")
+    print(f"  {subprocess.list2cmdline(_pip_install(REPOSITORY))}")
+    return 1
+
+
+def _pip_install(source: str) -> list[str]:
+    return [sys.executable, "-m", "pip", "install", "--upgrade", "--force-reinstall", "--no-deps", source]
+
+
+def _direct_url() -> dict[str, Any] | None:
+    """How pip installed datman (the direct_url.json of PEP 610), or None when that was not recorded."""
+    from importlib import metadata
+
+    try:
+        text = metadata.distribution("datman").read_text("direct_url.json")
+        origin = json.loads(text) if text else None
+    except (metadata.PackageNotFoundError, ValueError):
+        return None
+    return origin if isinstance(origin, dict) else None
+
+
+def _local_path(url: str) -> str:
+    """The folder a file:// URL stands for."""
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+
+    parts = urlsplit(url)
+    if parts.scheme != "file":
+        return url
+    return url2pathname(f"//{parts.netloc}{parts.path}" if parts.netloc else parts.path)
+
+
+def _run(command: list[str]) -> int:
+    return subprocess.call(command)
+
+
+# --- output -------------------------------------------------------------------------------
+
+
+def _safe_output() -> None:
+    """Keep printing from failing on text the terminal cannot show (a star, a name in another script).
+
+    A console is written to as it is; a pipe or a file gets UTF-8 unless PYTHONIOENCODING says otherwise.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        if stream.isatty() or os.environ.get("PYTHONIOENCODING"):
+            reconfigure(errors="replace")
+        else:
+            reconfigure(encoding="utf-8", errors="replace")
+
+
+@contextmanager
+def _plain_warnings() -> Iterator[None]:
+    """Show warnings as one line each, the way errors are shown."""
+
+    def show(message: Warning | str, *_details: Any, **_more: Any) -> None:
+        print(f"datman: warning: {message}", file=sys.stderr)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("always", DatmanWarning)
+        warnings.showwarning = show
+        yield
+
+
+if __name__ == "__main__":
+    sys.exit(main())
