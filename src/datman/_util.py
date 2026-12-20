@@ -22,6 +22,8 @@ from enum import Enum
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, TypeVar
 
+from .errors import DatmanWarning
+
 T = TypeVar("T")
 
 FORMAT_VERSION = 1
@@ -41,6 +43,20 @@ CHUNK = 1 << 20
 MAX_META_ARRAY = 10_000  # elements; larger arrays belong in data files, not metadata
 MAX_META_DEPTH = 50  # levels of nesting; whatever lies deeper is stored as text
 OS_CLUTTER = {"thumbs.db", "desktop.ini", ".ds_store"}  # dropped into folders by the system; never part of an entry
+
+
+_PACKAGE_DIR = os.path.normcase(os.path.dirname(os.path.abspath(__file__))) + os.sep
+
+
+def warn(message: str, category: type[Warning] = DatmanWarning) -> None:
+    """Warn in the name of the line that called datman: the nearest one up the stack that is not datman's own.
+
+    Python shows a warning with the file and line it is attributed to, and repeats it once per such line.
+    """
+    frame, level = sys._getframe(1), 2
+    while frame.f_back is not None and os.path.normcase(frame.f_code.co_filename).startswith(_PACKAGE_DIR):
+        frame, level = frame.f_back, level + 1
+    warnings.warn(message, category, stacklevel=level)
 
 
 # --- time ---------------------------------------------------------------------------------
@@ -70,10 +86,23 @@ def parse_time(value: str | date | datetime) -> datetime:
 # --- ids and names ------------------------------------------------------------------------
 
 
+_last_id = ""  # the id this process made last: its next one of the same second is made to sort after it
+
+
 def new_id(moment: datetime) -> str:
-    """Entry id: local creation time plus four random characters, e.g. 20261216-215806-k3f9."""
-    suffix = "".join(secrets.choice(_ID_ALPHABET) for _ in range(4))
-    return f"{moment:%Y%m%d-%H%M%S}-{suffix}"
+    """Entry id: local creation time plus four characters, e.g. 20261216-215806-k3f9.
+
+    The first of the four counts 32nds of the second and the other three are random, so ids sort by
+    age to about 30 ms. A process that makes several ids within one second moves that first character
+    on each time, which keeps entries saved in quick succession in order (up to 32 of them a second).
+    """
+    global _last_id
+    second = f"{moment:%Y%m%d-%H%M%S}-"
+    slice_ = moment.microsecond * len(_ID_ALPHABET) // 1_000_000
+    if _last_id.startswith(second):
+        slice_ = min(max(slice_, _ID_ALPHABET.index(_last_id[len(second)]) + 1), len(_ID_ALPHABET) - 1)
+    _last_id = second + _ID_ALPHABET[slice_] + "".join(secrets.choice(_ID_ALPHABET) for _ in range(3))
+    return _last_id
 
 
 def slugify(name: str, max_length: int = 40) -> str:
@@ -97,6 +126,7 @@ def split_folder_name(folder: str) -> tuple[str, str]:
 
 
 def is_entry_folder_name(folder: str) -> bool:
+    """True if a folder name begins with an entry id, as entry folders do."""
     try:
         split_folder_name(folder)
     except ValueError:
@@ -160,6 +190,18 @@ def whoami() -> tuple[str, str]:
     return user, socket.gethostname()
 
 
+def shown(path: Any) -> str:
+    """A path as text for a person to read and to paste back into a shell.
+
+    On Windows with forward slashes. PowerShell, the Explorer and Python take those as well, and Git Bash
+    takes nothing else: it removes the backslashes of a path that is typed or pasted without quotes.
+    """
+    text = str(path)
+    if os.name != "nt" or text.startswith("\\\\?\\"):  # elsewhere "\\" is part of a name; \\?\ paths take no "/"
+        return text
+    return text.replace("\\", "/")
+
+
 def human_size(size: float) -> str:
     """1536 -> '1.5 kB'."""
     for unit in ("B", "kB", "MB", "GB"):
@@ -172,19 +214,24 @@ def human_size(size: float) -> str:
 # --- JSON ---------------------------------------------------------------------------------
 
 
-def to_jsonable(value: Any, _depth: int = 0) -> Any:
-    """Reduce metadata to plain JSON types. Never raises: unknown objects become their text form.
+def to_jsonable(value: Any, _depth: int = 0, *, strict: bool = False) -> Any:
+    """Reduce a value to plain JSON types.
 
-    Non-finite floats become null, complex numbers {"re", "im"}, numpy scalars and small arrays
-    plain numbers and lists.
+    Non-finite floats become null, complex numbers {"re", "im"}, numpy scalars and arrays plain
+    numbers and lists, dates and paths text. As used for metadata this never raises: an unknown
+    object becomes its text form (the first 1000 characters) and an array above MAX_META_ARRAY
+    elements a note that says so. With `strict`, as used for data files, nothing is shortened or
+    reworded: an array is kept whatever its size, and a value without a JSON form raises TypeError.
     """
 
     def plain(item: Any) -> Any:
-        return to_jsonable(item, _depth + 1)
+        return to_jsonable(item, _depth + 1, strict=strict)
 
     if value is None or isinstance(value, bool):
         return value
     if _depth > MAX_META_DEPTH:  # nested absurdly deep, or a container that holds itself
+        if strict:
+            raise TypeError(f"it is nested more than {MAX_META_DEPTH} levels deep, or holds itself")
         return _text(value, 1000)
     if isinstance(value, Enum):  # before str and int: `class Mode(str, Enum)` is its value, not "Mode.TE"
         return plain(value.value)
@@ -211,14 +258,18 @@ def to_jsonable(value: Any, _depth: int = 0) -> Any:
         return {field.name: plain(getattr(value, field.name)) for field in dataclasses.fields(value)}
     if callable(getattr(value, "tolist", None)):  # numpy arrays and scalars
         size = getattr(value, "size", 1)  # a number for numpy, a method for torch
-        if isinstance(size, int) and size > MAX_META_ARRAY:
+        if not strict and isinstance(size, int) and size > MAX_META_ARRAY:
             shape, dtype = getattr(value, "shape", "?"), getattr(value, "dtype", "?")
-            warnings.warn(f"metadata array of shape {shape} is too large; save it as a data file", stacklevel=2)
+            warn(f"metadata array of shape {shape} is too large; save it as a data file")
             return f"<array shape={shape} dtype={dtype}: too large for metadata, save it as a data file>"
         try:
-            return plain(value.tolist())
+            listed = value.tolist()
         except Exception:  # has `tolist` without being an array (a pint quantity around a plain number)
-            pass
+            listed = value
+        if listed is not value:
+            return plain(listed)
+    if strict:
+        raise TypeError(f"a {type(value).__name__} has no JSON form")
     return _text(value, 1000)
 
 
@@ -245,6 +296,7 @@ def dump_json(value: Any) -> str:
 
 
 def read_json(path: str | os.PathLike[str]) -> Any:
+    """The content of a UTF-8 JSON file."""
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
@@ -317,6 +369,7 @@ def set_readonly(path: str | os.PathLike[str]) -> None:
 
 
 def set_writable(path: str | os.PathLike[str]) -> None:
+    """Undo `set_readonly`, for the few moments at which datman itself replaces or removes a file."""
     if os.name == "nt":
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
     else:

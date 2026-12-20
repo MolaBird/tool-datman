@@ -16,7 +16,7 @@ import pytest
 
 import datman
 from datman import config
-from datman.config import Config, collect_source, config_path, detect_project, load_config, save_config
+from datman.config import Config, collect_source, config_path, detect_project, load_config, save_config, typed_folder
 from datman.errors import ConfigError, DatmanWarning
 
 @pytest.fixture(autouse=True)
@@ -599,3 +599,133 @@ def test_environment_is_left_alone(repository: Path) -> None:
     before = dict(os.environ)
     collect_source(repository)
     assert dict(os.environ) == before
+
+
+def test_the_update_check_is_on_unless_switched_off(tmp_path: Path) -> None:
+    path = save_config(Config(check_updates=False), tmp_path / "config.toml")
+    assert "check_updates = false" in path.read_text(encoding="utf-8")
+    assert load_config(path).check_updates is False
+    path.write_text('check_updates = "no"\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="check_updates must be true or false"):
+        load_config(path)
+
+
+def test_a_project_name_is_pinned_once_and_survives_a_rename(tmp_path: Path) -> None:
+    from datman.config import pin_project
+
+    repo = tmp_path / "exp-old_name"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "analysis").mkdir()
+    name, path, written = pin_project(repo / "analysis")
+    assert (name, path, written) == ("exp-old_name", repo / "datman.toml", True)
+    assert tomllib.loads(path.read_text(encoding="utf-8")) == {"project": "exp-old_name"}
+    assert pin_project(repo) == ("exp-old_name", path, False)
+    with pytest.raises(ConfigError, match="already names this project"):
+        pin_project(repo, "other")
+
+    renamed = repo.rename(tmp_path / "exp-new_name")
+    assert detect_project(renamed / "analysis") == ("exp-old_name", renamed)
+
+
+def test_pinning_keeps_what_a_datman_toml_already_says(tmp_path: Path) -> None:
+    from datman.config import pin_project
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "datman.toml").write_text("# settings of this project", encoding="utf-8")
+    assert pin_project(repo, "chosen")[0] == "chosen"
+    assert (repo / "datman.toml").read_text(encoding="utf-8") == '# settings of this project\nproject = "chosen"\n'
+    (tmp_path / "plain").mkdir()
+    with pytest.raises(ConfigError, match="not a valid project name"):
+        pin_project(tmp_path / "plain", "bad name")
+    assert not (tmp_path / "plain" / "datman.toml").exists()
+
+
+def test_saving_under_a_folder_name_says_once_how_to_pin_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "exp-thing"
+    (repo / ".git").mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    store = datman.Store(tmp_path / "local", author="A", host="h").init()
+    with pytest.warns(DatmanWarning, match="datman init"):
+        store.save("first", {"a.txt": "x"})
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        store.save("second", {"a.txt": "x"})  # once per process
+        monkeypatch.setattr(datman.config, "_hinted", set())
+        store.save("named", {"a.txt": "x"}, project="explicit")  # an explicit name needs no hint
+        (repo / "datman.toml").write_text('project = "exp-thing"\n', encoding="utf-8")
+        assert store.save("pinned", {"a.txt": "x"}).project == "exp-thing"
+
+
+# --- folders as people type them -----------------------------------------------------------
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="drive letters and Git Bash are matters of Windows")
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("typed", "meant"),
+    [
+        ("D:/Data-Storage", "D:/Data-Storage"),
+        ("D:\\Data-Storage", "D:/Data-Storage"),
+        ("/d/Data-Storage", "D:/Data-Storage"),  # the way Git Bash shows that folder
+        ("/s/group/someone/Data-Storage", "S:/group/someone/Data-Storage"),
+        ("/cygdrive/d/Data-Storage", "D:/Data-Storage"),
+        ("/d", "D:/"),
+        ("//server/share/Data-Storage", "//server/share/Data-Storage"),
+        ("\\\\server\\share\\Data-Storage", "//server/share/Data-Storage"),
+        ("  D:/Data-Storage  ", "D:/Data-Storage"),
+        ("~/Data-Storage", "~/Data-Storage"),  # the caller expands it
+        ("data/local", "data/local"),  # relative: for the caller to accept or refuse
+    ],
+)
+def test_a_typed_folder_is_read_as_it_was_meant(typed: str, meant: str) -> None:
+    assert typed_folder(typed) == Path(meant)
+
+
+@windows_only
+@pytest.mark.parametrize(
+    ("typed", "complaint"),
+    [
+        ("D:Data-Storage", "no slash follows 'D:'"),  # what Git Bash leaves of D:\Data-Storage
+        ("S:groupsomeoneData-Storage", "no slash follows 'S:'"),
+        ("D:", "no slash follows 'D:'"),
+        ("/Data-Storage", "names no drive"),
+        ("/tmp/data", "names no drive"),  # a path that only Git Bash itself understands
+        ("\\serversharedata", "names no drive"),  # what Git Bash leaves of \\server\share\data
+    ],
+)
+def test_a_folder_that_a_shell_has_damaged_is_refused(typed: str, complaint: str) -> None:
+    """Windows would take each of these for a folder below wherever the command happens to run."""
+    with pytest.raises(ValueError) as refused:
+        typed_folder(typed)
+    assert complaint in str(refused.value) and f"'{typed}'" in str(refused.value)
+    assert "forward slashes" in str(refused.value)
+
+
+@windows_only
+def test_a_folder_may_be_configured_the_way_git_bash_shows_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "config.toml"
+    file.write_text('local = "/d/Data-Storage"\nremote = "/s/group/Data-Storage"\n', encoding="utf-8")
+    loaded = load_config(file)
+    assert (loaded.local, loaded.remote) == (Path("D:/Data-Storage"), Path("S:/group/Data-Storage"))
+    monkeypatch.setenv("DATMAN_LOCAL", "/e/elsewhere")
+    assert load_config(file).local == Path("E:/elsewhere")
+
+
+RELATIVE = ["data", "./data", "../Data-Storage"]
+DAMAGED = ["D:Data-Storage", "S:groupsomeoneData-Storage", "/Data-Storage"] if os.name == "nt" else []
+
+
+@pytest.mark.parametrize("text", RELATIVE + DAMAGED)
+def test_a_configured_folder_must_be_a_full_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str) -> None:
+    """A data folder that depended on where a script runs would scatter the data of one computer."""
+    file = tmp_path / "config.toml"
+    file.write_text(f'remote = "{text}"\n', encoding="utf-8")
+    with pytest.raises(ConfigError) as refused:
+        load_config(file)
+    assert str(file) in str(refused.value) and "remote" in str(refused.value) and text in str(refused.value)
+
+    monkeypatch.setenv("DATMAN_LOCAL", text)
+    with pytest.raises(ConfigError, match="DATMAN_LOCAL"):
+        load_config(tmp_path / "absent.toml")

@@ -19,22 +19,64 @@ entry = dm.save(
     preview=figure,                                       # a matplotlib figure
 )
 
-dm.find("R3-C2", tags="good")          # search later, from any project
+dm.find("R3-C2", tags="good")          # search later (project="*": in every project)
 ```
 
 datman needs Python 3.11 or newer and has no dependencies. numpy, pandas, matplotlib and Pillow are
 used when the project has them.
+
+New here? [docs/TUTORIAL.md](docs/TUTORIAL.md) walks through all of it, from the first saved
+measurement to a second computer, with examples that run as they are. This page is the reference.
 
 ## Install
 
 In the environment of each project that saves data:
 
 ```
-pip install git+https://github.com/<your-user>/datman.git
+pip install git+https://github.com/MolaBird/tool-datman.git
 ```
 
-`datman update` later reinstalls the newest version from the same place. On the computer that holds
-this repository, `pip install -e C:\path\to\tool-data_management` follows the working copy directly.
+On the computer that holds this repository, `pip install -e C:/path/to/tool-datman` follows the
+working copy directly.
+
+### The terminal
+
+The `datman` command belongs to the Python environment it was installed into, so that environment
+has to be active in the terminal: `(.venv)` at the prompt. VS Code activates it in a new terminal
+once it is the selected interpreter. By hand it is `source .venv/Scripts/activate` in Git Bash and
+`.venv/Scripts/Activate.ps1` in PowerShell. `python -m datman` is the same command, for any Python
+that has datman.
+
+Every command line on this page can be typed as it stands into Git Bash and into PowerShell. Two
+rules keep your own that way:
+
+- **Paths take forward slashes:** `D:/Data-Storage`. Git Bash removes the backslashes of
+  `D:\Data-Storage` unless the path stands in single quotes, and `datman setup` refuses what is left
+  of such a path. `/d/Data-Storage`, the way Git Bash itself shows the folder, is understood as
+  well. datman prints paths with forward slashes, so that they can be pasted back.
+- **No `!`:** Git Bash takes it for the recall of an earlier command. To leave a tag out of a
+  listing, write `-T TAG`, or `-t '!TAG'` in single quotes.
+
+### Updates
+
+datman looks for a newer release at most once a day. The look happens in a background process the
+first time datman is used that day, so it never slows a script and fails silently when offline (it
+needs `git`). From then on, each script or notebook that uses datman, and each `datman` command that
+reads the store, says once that a newer version exists:
+
+```
+datman 0.3.0 is available (this is 0.2.0). Update: `datman update`. What changed: `datman changelog`.
+```
+
+`datman update` shows what changed and installs that release from the repository this installation
+came from; nothing is ever installed on its own. An editable installation is left as it is: there,
+`git pull` in the working copy is the update. `datman changelog` shows the update log: the releases
+not installed yet, then those that are. To turn the look off, put `check_updates = false` in the
+configuration or set `DATMAN_CHECK_UPDATES=0`.
+
+A release is a git tag `v<version>` on the repository. To publish one: raise `__version__` in
+`src/datman/__init__.py`, add a section to `src/datman/CHANGELOG.md`, commit, then
+`git tag v<version>` and `git push origin main --tags`.
 
 ## Set up a computer (once)
 
@@ -47,11 +89,13 @@ drive (the *remote* root) and your name, and writes them to `~/.datman/config.to
 questions:
 
 ```
-datman setup --local D:\Data-Storage --remote S:\sun\heyi9618\Data-Storage --author "Ruiheng Yin"
+datman setup --local D:/Data-Storage --remote S:/sun/heyi9618/Data-Storage --author "Henry Yin"
 ```
 
-`datman status` shows the result. Both roots have the same layout; the remote may be missing, in
-which case everything stays local until it is added.
+`datman status` shows the result. Both roots have the same layout. datman creates the local folder,
+but never a folder on the network drive: create that one first. While the remote is missing or
+cannot be reached, everything stays local, and `datman sync` copies it over later.
+`datman setup --no-remote` does without a remote altogether.
 
 ## Saving
 
@@ -60,14 +104,18 @@ which case everything stays local until it is added.
 | Extension | Accepts |
 | --- | --- |
 | any | `bytes` (written as they are), a `Path` (the file is copied), an object with `to_file(path)` such as tidy3d's |
-| `.json` | anything made of dicts, lists, numbers and text (numpy values included) |
+| `.json` | dicts, lists, numbers and text; numpy numbers and arrays of any size, dates and paths. NaN and infinity become `null`. What has no JSON form is refused, never shortened |
 | `.csv` | a pandas DataFrame, a dict of equal-length columns, a 2-D or structured numpy array, text |
-| `.npy`, `.npz` | a numpy array; a dict of arrays |
+| `.npy`, `.npz` | a numpy array; a dict of arrays (compressed) |
 | `.txt` `.md` `.log` | text |
-| `.png` `.jpg` `.pdf` `.svg` | a matplotlib figure or a PIL image |
+| `.png` `.jpg` `.jpeg` `.pdf` `.svg` | a matplotlib figure; a PIL image (not as `.svg`) |
+
+A name may hold folders (`"sweep/scan.csv"`, with forward slashes). Text is content, never a path:
+give a file as `Path(...)` or with `files=`. Anything else raises a `TypeError` that says how to
+write the file yourself.
 
 Existing files and folders are copied in with `files=`: one path, a list of paths, or
-`{"new_name.h5": path}`.
+`{"new_name.h5": path}`. The originals stay where they are.
 
 **While the data comes in**, keep a draft open and write into it with any library:
 
@@ -84,18 +132,32 @@ entry = draft.entry
 ```
 
 If the block fails, nothing is lost: the draft stays on disk with everything written so far and
-datman prints where. `datman drafts` lists such drafts, `datman drafts --seal ID` turns one into an
-entry, `--discard ID` deletes it. A `dm.save()` that fails half-way behaves the same.
+datman prints where (a draft that holds no file yet is dropped). `datman drafts` lists such drafts,
+`datman drafts --seal ID` turns one into an entry, `--discard ID` deletes it. A `dm.save()` that
+fails half-way behaves the same. Besides `meta`, a draft's `tags`, `notes` and `priority` can change
+until it is sealed.
 
 **What is recorded without asking**: an id, the creation time, the author and computer, the project,
 and where the data came from (git repository, commit, whether there were uncommitted changes, the
 running script or notebook, the Python and datman versions).
 
-**The project** is the name of the folder that holds `.git` (`exp-cavity_scan`). To choose another,
-put a `datman.toml` with `project = "name"` into the project folder, or pass `project="name"`.
+**Package versions** are kept once per project, not per entry: `environment.jsonl` in the project's
+data folder gets a line with every installed package and its version the first time you save, and
+another line only when a version has changed since (with what changed and when). Each entry points
+at its line, and `entry.environment["packages"]["tidy3d"]` answers which version made it (names as
+pip lists them, in lower case; `entry.environment` is `None` when no log within reach holds that line).
+
+**The project** is the name of the folder that holds `.git` (`exp-cavity_scan`), looked for from the
+folder the script is started in upwards. Run `datman init` once in each project: it writes that name
+into a `datman.toml` there, so that renaming the folder or cloning it under another name cannot split
+the project's data. Commit the file. `datman init NAME` chooses another name, and `project="name"`
+overrides it for one call. Until a project is pinned, saving reminds you once per session. Outside
+any project, saving needs `project=`, and searches cover every project.
 
 **Metadata** is any nested dict. Numbers, text, lists, numpy values, dates, paths and dataclasses are
-stored as JSON. Arrays above 10 000 elements belong in data files, not in metadata.
+stored as JSON. Metadata is never refused, so what does not fit is shortened: an array above 10 000
+elements is replaced by a note that says so (with a warning: it belongs in a data file), and an
+object datman does not know by the first 1000 characters of its text.
 
 `dm.save(..., created="2025-03-14T10:30")` backdates an entry when older data is imported.
 
@@ -112,6 +174,7 @@ D:\Data-Storage\
           scan.csv
           scan.npz
         journal.jsonl     notes, tags and priority changes added later, one line each
+    environment.jsonl     the package versions of this project over time
 ```
 
 Everything is plain files, so an entry can be opened in Explorer or read by any program without
@@ -122,16 +185,21 @@ the format in full.
 
 ```python
 dm.find()                                   # this project, most important first, then newest
-dm.find("lorentzian R3-C2")                 # every word must occur in the name, tags, notes or metadata
+dm.find("lorentzian R3-C2")                 # every word must occur in the entry (see below)
 dm.find(tags=["good", "!draft"])            # carrying "good", not carrying "draft"
-dm.find(since="2026-12-01", until="2026-12-16", author="Ruiheng Yin")
+dm.find(since="2026-12-01", until="2026-12-16", author="Henry Yin")
+dm.find(name="sweep", host="LAB-PC")        # part of the name; the computer that saved it
 dm.find(where={"laser.power_mW": 1.5})      # a metadata value; a function also works:
 dm.find(where={"Q_loaded": lambda q: q > 3e5})
+dm.find(where=lambda entry: "scan.csv" in entry.files)   # or a function of the whole entry
 dm.find(project="*")                        # every project
 dm.find(hidden=True)                        # include hidden entries
+dm.find(min_priority=1, limit=10)           # starred entries only, ten at most
+dm.find(root="all")                         # also entries that exist only on the remote
+dm.find("lorentizan r3c2", fuzzy=True)      # forgive typing errors and other punctuation ("R3-C2")
 
-entry = dm.get("20261219-0948")             # the id, or enough of its first characters
-entry = dm.last()                           # the newest entry of this project
+entry = dm.get("20261219-0948")             # the id, or its first characters (four at least)
+entry = dm.last()                           # the newest entry of this project that is not hidden
 
 entry.meta["device"]; entry.notes; entry.tags; entry.created; entry.source["commit"]
 entry.files                                 # ('scan.csv', 'scan.npz')
@@ -140,14 +208,36 @@ entry.path("scan.npz")                      # the file itself, for any library
 entry.folder                                # the entry folder
 ```
 
+**Words** are looked for in the id, name, project, author, tags, notes and metadata (keys and
+values), in any case and also inside longer words: `rating` finds "grating". A search covers the
+project of the current folder and the entries on this computer, which includes the stubs that
+`datman sync` pulls of entries made elsewhere.
+
+**Fuzzy search.** A search takes every word literally. With `fuzzy=True` a word also counts when the
+entry punctuates it differently (`r3c2` finds "R3-C2", `timeconstant` finds "time_constant") or when
+it is mistyped: one typing error in a word of 4 to 7 letters, two in a longer one, an error in the
+first letter counting twice. A number is always taken as written, so `1550` does not find 1551, and a
+word with a digit in it (`r3c2`) gets no typing errors. Among entries of the same priority, the more
+literal matches come first.
+`datman ls WORDS` does this by itself when nothing matches exactly, and says so; `-z` lists the close
+matches along with the exact ones. A fuzzy search takes up to a tenth longer.
+
 In a notebook, an entry shows as a card with its preview and a search result as a gallery of cards.
-`dm.find(...).frame()` gives a pandas DataFrame with one column per metadata value, and
-`dm.find(...).gallery()` writes a standalone page with all previews and a search box.
+`dm.find(...).frame()` gives a pandas DataFrame with one row per entry and one column per metadata
+value (`rows()` gives the same as plain dicts). `dm.find(...).gallery()` writes a page with all
+previews and a search box and opens it in the browser; the previews are read from the entry folders,
+so the page is for this computer, not for sending.
+
+`entry.read` loads `.json`, `.txt` `.md` `.log`, `.npy`, `.npz` and `.csv` (a DataFrame; text without
+pandas) and gives bytes for anything else. A plain array saved as `.csv` has no header line, which
+`read` would take its first row for: read it with `numpy.loadtxt(entry.path(name), delimiter=",")`,
+or save arrays as `.npy`.
 
 ## Notes, tags and priority
 
 A sealed entry never changes, but it can be annotated. Annotations are appended to `journal.jsonl`
-with your name, the computer and the time. Nothing is ever overwritten, so the history stays.
+with your name, the computer and the time. An annotation is never changed or removed, so the history
+stays; a wrong note is put right by another note.
 
 ```python
 entry.note("resonance at 1550.12 nm, clean lorentzian")
@@ -169,7 +259,8 @@ There is no delete: an entry that went wrong is hidden, not removed.
 - **`datman fetch ID`** brings the data of a stub to this computer. Without it, `entry.read()` and
   `entry.path()` reach for the file on the remote directly.
 
-On a second computer: install, `datman setup`, `datman sync`.
+On a second computer: install, `datman setup`, `datman sync`. Every command is also a function:
+`dm.sync()`, `dm.fetch(id)`, `dm.verify()`, `dm.drafts()`, `dm.status()`.
 
 Copying to the network drive takes about 0.3 s per file plus the transfer (measured here: 2.3 s for
 an entry of five small files, 4.7 s with a 16 MB file). For entries of hundreds of files, set
@@ -181,8 +272,9 @@ an entry of five small files, 4.7 s with a 16 MB file). For entries of hundreds 
   plus a seal over the record itself.
 - `datman verify` reads every file and compares (`--quick`: sizes only, `--remote`: the copies on
   the network drive). It names each file that is missing, altered or does not belong.
-- Copies are made beside their destination and renamed into place once their checksums are right.
-  An existing file is never overwritten, on either root.
+- A copy is written under a temporary name on the destination drive and renamed into place once the
+  bytes that were read match the recorded size and SHA-256. A sealed file is never overwritten, on
+  either root; `journal.jsonl` and `environment.jsonl` only grow, by merging both sides.
 - A draft is sealed in one step (a folder rename), so a half-written entry never appears among the
   entries.
 
@@ -191,23 +283,28 @@ data is unchanged.
 
 ## Command line
 
-`datman COMMAND -h` explains each command. An ID may be shortened to its first characters.
+`datman COMMAND -h` explains each command. An ID may be shortened to its first characters (four at
+least). A command that fails, `verify` that finds problems and `sync` that meets a conflict or an
+error end with exit status 1.
 
 | Command | Does |
 | --- | --- |
 | `datman setup` | set the data folders and your name on this computer |
+| `datman init [NAME]` | fix the project name of this folder in `datman.toml` |
 | `datman status` | configuration, number of entries per project, drafts, what is not on the remote yet |
-| `datman ls [WORDS] [-t TAG] [--since D] [--until D] [--starred] [--hidden] [-A]` | list entries (`-A`: every project, `--remote`: also look on the remote) |
+| `datman ls [WORDS] [-z] [-t TAG] [-T TAG] [--since D] [--until D] [--author A] [--starred] [--hidden] [-p PROJECT \| -A] [-n N] [--remote]` | list entries: 30 unless `-n` says otherwise (`-n 0`: all). `-t`: carrying this tag, `-T`: not carrying it, `-A`: every project, `--remote`: also look on the remote, `-z`: also close matches of WORDS, which are listed anyway when nothing matches exactly |
 | `datman show ID` | everything about one entry |
 | `datman open ID` | open the entry folder in the file manager |
 | `datman note ID TEXT`, `tag ID TAG...`, `untag ID TAG...` | annotate |
 | `datman star ID...`, `hide ID...`, `priority ID LEVEL` | set the priority |
-| `datman gallery [filters as for ls]` | write the preview page and open it |
+| `datman gallery [filters as for ls] [-o FILE]` | write the preview page and open it |
 | `datman sync [-p PROJECT] [--pull stubs\|full\|none] [--deep]` | bring this computer and the remote in step |
 | `datman fetch ID` | bring the data files of an entry here |
-| `datman verify [-A] [--remote] [--quick]` | check entries against their checksums |
-| `datman drafts [--seal ID \| --discard ID]` | unfinished entries |
-| `datman update` | install the newest datman |
+| `datman verify [-p PROJECT \| -A] [--remote] [--quick]` | check entries against their checksums |
+| `datman drafts [--seal ID \| --discard ID [-y]]` | unfinished entries (`--discard` asks first) |
+| `datman update [--force]` | install the newest release of datman |
+| `datman changelog` | what changed in each version |
+| `datman --version` | the installed version |
 
 ```
 $ datman ls -A
@@ -223,21 +320,36 @@ $ datman ls -A
 ```toml
 local = "D:/Data-Storage"
 remote = "S:/sun/heyi9618/Data-Storage"
-author = "Ruiheng Yin"
+author = "Henry Yin"
 mirror = true
 ```
 
+Three more keys can be added by hand: `host` (the name of this computer in the entries; default: its
+network name), `project` (one project for everything saved from this computer) and `check_updates`.
+
+`local` and `remote` are full paths. A relative one is refused when the configuration is read, and
+so is one that lost its backslashes on the way through Git Bash (`D:Data-Storage`).
+
 The environment variables `DATMAN_LOCAL`, `DATMAN_REMOTE`, `DATMAN_AUTHOR` and `DATMAN_PROJECT`
-override the file, and `DATMAN_CONFIG` names another file. In code,
-`dm.configure(local=..., remote=...)` sets the store for the running session.
+override the file, `DATMAN_CHECK_UPDATES` switches the look for updates, and `DATMAN_CONFIG` names
+another file. In code, `dm.configure(local=..., remote=..., author=..., project=..., mirror=...)`
+sets the store for the running session; `remote=None` turns the remote off.
 
 ## Worth knowing
 
-- Windows refuses paths beyond 260 characters. datman checks this when sealing and says which
-  names to shorten; the entry name contributes at most 40 characters to the folder name.
-- File names must work on Windows and on a network drive: none of `< > : " | ? *`, no trailing dot
-  or space. This is checked when a file is added and again when sealing.
-- Links are not sealed: an entry holds its own copy of every file.
+- An id is `YYYYMMDD-HHMMSS-xxxx`: the local time of creation and four more characters, the first
+  of which counts 32nds of the second. Ids therefore sort by age, also when several entries are saved
+  within one second.
+- Windows refuses paths beyond 260 characters. datman keeps every path within about 228, root
+  folder included (the rest is room for its own temporary names), and says which name to shorten: when a
+  file is added, and again when sealing. The entry name contributes at most 40 characters to the
+  folder name.
+- File names must work on Windows and on a network drive: none of `< > : " | ? * \`, no trailing
+  dot or space, no name that Windows reserves (`CON`, `NUL`, `COM1` ...), no two names that differ
+  only in upper and lower case. This is checked when a file is added and again when sealing.
+- A draft with a symbolic link in it is refused at sealing: an entry holds its own copy of every
+  file.
+- `Thumbs.db`, `desktop.ini` and `.DS_Store` never count as part of an entry.
 
 ## Development
 

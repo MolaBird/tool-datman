@@ -19,7 +19,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from . import journal
+from . import environment, journal
 from ._util import (
     ENTRY_FILE,
     FORMAT_VERSION,
@@ -268,10 +268,20 @@ def _replicate(source: Path, target_root: Path, stub: bool) -> Path:
 
 
 def _read_record(folder: Path) -> dict[str, Any]:
-    """The sealed record of an entry folder, checked against its seal."""
+    """The sealed record of an entry folder, checked against its seal.
+
+    An entry of a newer format is refused before anything else: what this version would check, copy
+    or merge by its own rules may mean something else there, so such an entry is left exactly as it is.
+    """
     path = folder / ENTRY_FILE
     try:
         record = read_json(path)
+        written = record.get("datman") if isinstance(record, dict) else None
+        if isinstance(written, int) and not isinstance(written, bool) and written > FORMAT_VERSION:
+            raise DatmanError(
+                f"{folder.name} was written by a newer datman (format {written}, this version knows "
+                f"{FORMAT_VERSION}) and is left as it is. Run `datman update`."
+            )
         intact = isinstance(record, dict) and record.get("seal") == seal_of(record)
     except FileNotFoundError:
         raise EntryNotFound(f"{folder} is not an entry: it has no {ENTRY_FILE}") from None
@@ -484,6 +494,8 @@ def sync_roots(
             else:
                 if action:
                     note(action, entry_id)
+        with suppress(OSError):  # the package versions the project's entries were made with
+            environment.reconcile(local / project, remote / project)
     return report
 
 

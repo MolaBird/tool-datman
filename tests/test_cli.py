@@ -15,11 +15,12 @@ import pytest
 
 import datman
 from datman import cli
-from datman._util import ENTRY_FILE, JOURNAL_FILE, ROOT_MARKER, month_of
+from datman._util import ENTRY_FILE, JOURNAL_FILE, ROOT_MARKER, month_of, shown
 from datman.errors import DatmanWarning
 
 COMMANDS = (
     "setup",
+    "init",
     "status",
     "ls",
     "show",
@@ -36,6 +37,7 @@ COMMANDS = (
     "drafts",
     "gallery",
     "update",
+    "changelog",
 )
 NOWHERE = "19990101-000000-zzzz"  # a well-formed id that no entry has
 
@@ -146,8 +148,10 @@ def test_wrong_arguments_are_a_usage_error(capsys: pytest.CaptureFixture[str], a
     assert err.startswith("usage: datman")
 
 
-def test_the_module_runs_as_a_program() -> None:
-    done = subprocess.run([sys.executable, "-m", "datman.cli", "--version"], capture_output=True, text=True, check=False)
+@pytest.mark.parametrize("module", ["datman", "datman.cli"])
+def test_the_package_runs_as_a_program(module: str) -> None:
+    """`python -m datman` is the command for a shell that does not find `datman` itself: a venv that is not active."""
+    done = subprocess.run([sys.executable, "-m", module, "--version"], capture_output=True, text=True, check=False)
     assert (done.returncode, done.stdout.strip()) == (0, f"datman {datman.__version__}")
 
 
@@ -157,6 +161,17 @@ def test_output_to_a_pipe_is_utf8_whatever_the_code_page() -> None:
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, env=plain, check=False)
     assert done.returncode == 0, done.stderr
     assert done.stdout.decode("utf-8").strip() == "★ 测试 …"
+
+
+@pytest.mark.parametrize("encoding", [None, "utf-8"])
+def test_output_to_a_pipe_arrives_line_by_line(encoding: str | None) -> None:
+    """A stand-alone Git Bash window and `| tee` read from a pipe: a line must show when it is written, not at the end."""
+    code = "import sys; from datman import cli; cli._safe_output(); print(sys.stdout.line_buffering, sys.stderr.line_buffering)"
+    plain = {name: value for name, value in os.environ.items() if name not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    if encoding:
+        plain["PYTHONIOENCODING"] = encoding
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=plain, check=False)
+    assert (done.returncode, done.stdout.strip()) == (0, "True True"), done.stderr
 
 
 def test_an_error_is_one_line_on_standard_error(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
@@ -218,6 +233,11 @@ def test_ls_filters(default_store: Any, capsys: pytest.CaptureFixture[str]) -> N
     assert listed(capsys, entries, "-t", "manual") == {"cavity scan", "ring scan"}
     assert listed(capsys, entries, "--tag", "manual", "--tag", "good") == {"cavity scan"}
     assert listed(capsys, entries, "-t", "!good") == {"ring scan"}
+    assert listed(capsys, entries, "-T", "good") == {"ring scan"}  # the same, without the "!" that Git Bash expands
+    assert listed(capsys, entries, "-t", "manual", "-T", "good") == {"ring scan"}
+    assert listed(capsys, entries, "--not-tag", "good", "--not-tag", "manual") == set()
+    assert listed(capsys, entries, "-T", "GOOD") == listed(capsys, entries, "-T", "!good") == {"ring scan"}
+    assert listed(capsys, entries, "-T", "absent") == {"cavity scan", "ring scan"}
     assert listed(capsys, entries, "--author", "tester") == {"cavity scan", "ring scan"}
     assert listed(capsys, entries, "--author", "somebody else") == set()
     assert listed(capsys, entries, "--since", "2000-01-01") == {"cavity scan", "ring scan"}
@@ -242,6 +262,49 @@ def test_ls_puts_important_entries_first_and_stops_at_the_limit(default_store: A
     assert len(listed(capsys, entries, "-n", "2")) == 2
     assert len(listed(capsys, entries, "--limit", "0")) == 3
     assert len(listed(capsys, entries)) == 3
+
+
+def test_ls_lists_close_matches_when_nothing_matches_exactly(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    cavity, ring = save("cavity scan", notes="chip R3-C2"), save("ring scan")
+    status, out, _err = run(capsys, "ls", "cavty")
+    assert status == 0
+    assert "no entry holds 'cavty' exactly: these come close" in out
+    assert cavity.id in out and ring.id not in out
+    status, out, _err = run(capsys, "ls", "r3c2", "scna")  # every word loosely
+    assert "these come close" in out and cavity.id in out and ring.id not in out
+
+    status, out, _err = run(capsys, "ls", "cavity")  # an exact match: listed as ever, nothing is said
+    assert "come close" not in out and cavity.id in out and ring.id not in out
+    status, out, _err = run(capsys, "ls", "zebra")  # nothing near either
+    assert status == 0 and out.strip() == "no entries"
+    status, out, _err = run(capsys, "ls")  # no words: nothing to be loose about
+    assert "come close" not in out and cavity.id in out and ring.id in out
+
+
+def test_ls_keeps_loose_matches_out_while_something_matches_exactly(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    exact = [save("cavity one"), save("cavity two"), save("cavity three")]
+    loose = save("cavty, but starred")
+    loose.star()
+    everything = [*exact, loose]
+    assert listed(capsys, everything, "cavity") == {"cavity one", "cavity two", "cavity three"}
+    limited = listed(capsys, everything, "-n", "2", "cavity")  # the limit counts what is listed: exact matches
+    assert len(limited) == 2 and "cavty, but starred" not in limited
+
+    assert listed(capsys, everything, "-z", "cavity") == {entry.name for entry in everything}
+    assert listed(capsys, everything, "--fuzzy", "-n", "1", "cavity") == {"cavty, but starred"}  # important entries first
+    status, out, _err = run(capsys, "ls", "-z", "cavity")
+    assert "come close" not in out
+    assert listed(capsys, everything, "-z") == {entry.name for entry in everything}
+
+
+def test_gallery_falls_back_to_close_matches_like_ls(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "_open_path", lambda path: None)
+    listed, left_out = save("cavity scan"), save("ring scan")
+    page = tmp_path / "gallery.html"
+    status, out, _err = run(capsys, "gallery", "cavty", "-o", str(page))
+    assert status == 0 and "these come close" in out and "1 entry" in out
+    text = page.read_text(encoding="utf-8")
+    assert listed.id in text and left_out.id not in text
 
 
 def test_ls_remote_also_shows_what_is_not_on_this_computer(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -283,7 +346,7 @@ def test_open_hands_the_folder_to_the_file_manager(default_store: Any, capsys: p
     status, out, _err = run(capsys, "open", entry.id)
     assert status == 0
     assert opened == [entry.folder]
-    assert str(entry.folder) in out
+    assert shown(entry.folder) in out
 
 
 # --- note, tag, priority ------------------------------------------------------------------
@@ -437,7 +500,7 @@ def test_status_tells_where_everything_is(default_store: Any, tmp_path: Path, ca
     datman.new("never finished")
     status, out, _err = run(capsys, "status")
     assert status == 0
-    for text in (str(tmp_path / "config.toml"), str(tmp_path / "local"), str(tmp_path / "remote"), "Tester", "proj"):
+    for text in (shown(tmp_path / "config.toml"), shown(tmp_path / "local"), shown(tmp_path / "remote"), "Tester", "proj"):
         assert text in out
 
 
@@ -496,7 +559,7 @@ def test_drafts_lists_what_was_never_sealed(default_store: Any, capsys: pytest.C
     other = datman.new("in another project", project="other")
     status, out, _err = run(capsys, "drafts")
     assert status == 0
-    for text in (draft.id, "interrupted scan", str(draft.folder), "1 file", other.id, str(other.folder), "no files"):
+    for text in (draft.id, "interrupted scan", shown(draft.folder), "1 file", other.id, shown(other.folder), "no files"):
         assert text in out
 
 
@@ -532,7 +595,7 @@ def test_drafts_discard_asks_before_it_deletes(default_store: Any, capsys: pytes
     status, out, _err = run(capsys, "drafts", "--discard", draft.id)
     assert status == 0
     assert not draft.folder.exists()
-    assert len(asked) == 4 and str(draft.folder) in asked[0]
+    assert len(asked) == 4 and shown(draft.folder) in asked[0]
     assert datman.drafts() == []
 
 
@@ -570,15 +633,15 @@ def test_drafts_with_an_id_that_fits_none_or_several(default_store: Any, capsys:
 def test_gallery_writes_a_page_of_the_matching_entries_and_opens_it(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     opened: list[Path] = []
     monkeypatch.setattr(cli, "_open_path", opened.append)
-    shown, left_out = save("cavity scan", tags="good"), save("ring scan")
+    listed, left_out = save("cavity scan", tags="good"), save("ring scan")
     page = tmp_path / "gallery.html"
     status, out, _err = run(capsys, "gallery", "-t", "good", "-o", str(page))
     assert status == 0
     assert opened == [page]
-    assert str(page) in out
+    assert shown(page) in out
     text = page.read_text(encoding="utf-8")
     assert "<html" in text.lower()
-    assert shown.id in text and left_out.id not in text
+    assert listed.id in text and left_out.id not in text
 
 
 def test_gallery_without_a_file_name_writes_a_temporary_page(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -607,7 +670,7 @@ def test_setup_marks_the_roots_and_writes_the_configuration(tmp_path: Path, caps
     assert status == 0
     assert (local / ROOT_MARKER).is_file() and (remote / ROOT_MARKER).is_file()
     assert (stored().local, stored().remote, stored().author) == (local, remote, "Ruiheng Yin")
-    for text in (str(tmp_path / "config.toml"), str(local), str(remote), "Ruiheng Yin"):
+    for text in (shown(tmp_path / "config.toml"), shown(local), shown(remote), "Ruiheng Yin"):
         assert text in out
     assert "does not exist" not in out
 
@@ -618,7 +681,7 @@ def test_setup_stores_a_remote_that_is_not_there_without_creating_it(tmp_path: P
     assert status == 0
     assert not remote.parent.exists()
     assert stored().remote == remote
-    assert f"{remote} does not exist" in out
+    assert f"{shown(remote)} does not exist" in out
 
     remote.mkdir(parents=True)  # the drive is back: setting up again initialises it
     status, out, _err = run(capsys, "setup")
@@ -663,7 +726,7 @@ def test_setup_asks_for_what_is_missing_and_offers_what_is_stored(tmp_path: Path
     assert run(capsys, "setup")[0] == 0  # Enter three times: everything stays
     assert stored() == first
     assert len(asked) == 6
-    assert str(local) in asked[3] and str(remote) in asked[4] and "Ruiheng Yin" in asked[5]
+    assert shown(local) in asked[3] and shown(remote) in asked[4] and "Ruiheng Yin" in asked[5]
 
 
 def test_setup_asks_only_for_what_was_not_given(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -747,7 +810,7 @@ def test_update_of_an_editable_install_points_to_its_folder(tmp_path: Path, caps
     status, out, _err = run(capsys, "update")
     assert status == 0
     assert commands == []
-    assert str(tmp_path) in out and "git pull" in out
+    assert shown(tmp_path) in out and "git pull" in out
 
 
 def test_update_of_a_copy_of_a_folder_says_how_to_reinstall(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -755,7 +818,8 @@ def test_update_of_a_copy_of_a_folder_says_how_to_reinstall(tmp_path: Path, caps
     status, out, _err = run(capsys, "update")
     assert status == 1
     assert commands == []
-    assert str(tmp_path) in out and "git pull" in out and "pip install" in out
+    assert shown(tmp_path) in out and "git pull" in out and "pip install" in out
+    assert "\\" not in out  # the command it shows can be pasted into Git Bash as it stands
 
 
 @pytest.mark.parametrize("recorded", [None, {}, {"url": "https://example.org/datman-0.1.0.tar.gz", "archive_info": {}}])
@@ -770,3 +834,120 @@ def test_update_without_a_known_origin_says_how_to_install(capsys: pytest.Captur
 def test_the_recorded_origin_is_read_without_failing() -> None:
     recorded = cli._direct_url()
     assert recorded is None or isinstance(recorded, dict)
+
+
+# --- Git Bash ------------------------------------------------------------------------------
+# VS Code's terminal runs it on Windows. It removes the backslashes of a path that is typed
+# without quotes, shows D:\Data-Storage as /d/Data-Storage, and takes "!" for something of its own.
+
+windows_only = pytest.mark.skipif(os.name != "nt", reason="backslashes, drive letters and Git Bash are matters of Windows")
+
+
+def as_git_bash_shows(path: Path) -> str:
+    """C:\\Users\\me as /c/Users/me."""
+    return f"/{path.drive[0].lower()}{path.as_posix()[2:]}"
+
+
+@windows_only
+def test_setup_refuses_a_path_that_lost_its_backslashes(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """`datman setup --local D:\\Data --remote S:\\group\\Data` typed into Git Bash arrives as D:Data and S:groupData."""
+    monkeypatch.chdir(tmp_path)  # Windows would read such a path as a folder below this one
+    drive = tmp_path.drive
+    for arguments in (
+        ["--local", f"{drive}Data-Storage", "--remote", str(tmp_path / "share")],
+        ["--local", str(tmp_path / "data"), "--remote", f"{drive}groupsomeoneData-Storage"],
+        ["--local", "/Data-Storage", "--no-remote"],
+        ["--local", str(tmp_path / "data"), "--remote", "\\serversharedata"],
+    ):
+        status, out, err = run(capsys, "setup", *arguments, "--author", "Henry Yin")
+        assert status == 1 and out == "", arguments
+        assert err.startswith("datman: ") and err.count("\n") == 1
+        assert "forward slashes" in err and "Nothing was changed" in err
+    assert list(tmp_path.iterdir()) == []  # no folder was made and no configuration written
+
+
+@windows_only
+def test_setup_refuses_such_a_path_as_an_answer_too(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    answers = iter([str(tmp_path / "data"), f"{tmp_path.drive}groupData-Storage", "Henry Yin"])
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    status, _out, err = run(capsys, "setup")
+    assert status == 1 and "is not a full path" in err
+    assert list(tmp_path.iterdir()) == []
+
+
+@windows_only
+def test_setup_understands_a_path_the_way_git_bash_shows_it(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    local, remote = tmp_path / "data", tmp_path / "share"
+    remote.mkdir()
+    status, out, _err = run(capsys, "setup", "--local", local.as_posix(), "--remote", as_git_bash_shows(remote), "--author", "Henry Yin")
+    assert status == 0
+    assert (stored().local, stored().remote) == (local, remote)
+    assert (local / ROOT_MARKER).is_file() and (remote / ROOT_MARKER).is_file()
+
+    answers = iter([as_git_bash_shows(tmp_path / "moved"), "", ""])  # and typed at the question
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    assert run(capsys, "setup")[0] == 0
+    assert (stored().local, stored().remote) == (tmp_path / "moved", remote)
+
+
+@windows_only
+def test_what_setup_stores_is_what_it_was_given_with_forward_slashes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    local = tmp_path / "data"
+    status, out, _err = run(capsys, "setup", "--local", local.as_posix(), "--no-remote", "--author", "Henry Yin")
+    assert status == 0
+    assert f"local   {local.as_posix()}" in out and "\\" not in out
+    assert f'local = "{local.as_posix()}"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
+
+
+@windows_only
+def test_no_command_prints_a_path_with_backslashes(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """A path that datman prints can be pasted back into Git Bash, which would remove its backslashes."""
+    asked: list[str] = []
+    monkeypatch.setattr(cli, "_open_path", lambda path: None)
+    monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or "n")
+    entry = save("cavity scan")
+    kept, dropped = datman.new("interrupted scan"), datman.new("abandoned scan")
+    for draft in (kept, dropped):
+        draft.path("partial.csv").write_text("1,2\n", encoding="utf-8")
+    (tmp_path / "project" / ".git").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path / "project")
+    for arguments, status in (
+        (["status"], 0),
+        (["show", entry.id], 0),
+        (["open", entry.id], 0),
+        (["fetch", entry.id], 0),
+        (["gallery"], 0),
+        (["init"], 0),
+        (["init"], 0),  # the second time it names the file that is there
+        (["drafts"], 0),
+        (["drafts", "--discard", dropped.id], 1),  # the question is declined
+        (["drafts", "--seal", kept.id], 0),
+        (["setup", "--local", str(tmp_path / "local"), "--remote", str(tmp_path / "unplugged")], 0),
+    ):
+        got, out, err = run(capsys, *arguments)
+        printed = out + err + "".join(asked)  # a question is printed as well
+        asked.clear()
+        assert got == status, (arguments, err)
+        assert str(tmp_path.drive) in printed, arguments  # it did show a path
+        assert "\\" not in printed, arguments
+
+
+@windows_only
+def test_a_script_that_fails_says_where_its_draft_is_in_the_same_form(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(RuntimeError), datman.new("ten hour run") as draft:
+        draft.path("partial.csv").write_text("1,2\n", encoding="utf-8")
+        raise RuntimeError("the laser lost lock")
+    report = capsys.readouterr().err
+    assert shown(draft.folder) in report and "\\" not in report
+
+
+@windows_only
+def test_setup_judges_what_was_typed_before_it_asks_anything(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "_interactive", lambda: True)  # a question would fail this test: see `harmless`
+    status, out, err = run(capsys, "setup", "--remote", f"{tmp_path.drive}groupData-Storage")
+    assert status == 1 and out == ""
+    assert "is not a full path" in err and "Nothing was changed" in err

@@ -1,0 +1,46 @@
+# Changelog
+
+What changed in each release of datman, newest first. A release is the git tag `v<version>`.
+
+## 0.2.0 (2026-12-19)
+
+- datman looks for a newer release at most once a day, in the background, and says so in one line
+  when there is one. Turn it off with `check_updates = false` in `~/.datman/config.toml` or
+  `DATMAN_CHECK_UPDATES=0`.
+- `datman update` installs the newest release, shows what changed first, and does nothing when the
+  installed version is the newest (`--force` reinstalls it).
+- New command `datman changelog`.
+- New command `datman init` writes the project name into `datman.toml`, so that renaming the project
+  folder cannot split its data. Saving without it reminds once per session.
+- Package versions are recorded per project in `environment.jsonl`: one line whenever they change.
+  `entry.environment` gives the versions an entry was made with.
+- Fuzzy search: `dm.find(..., fuzzy=True)` forgives typing errors and different punctuation.
+  `datman ls WORDS` lists close matches when nothing matches exactly; `-z` always includes them.
+- Entries written by a newer format than this version knows are read with a warning to update. They
+  are not annotated, and a sync reports them and leaves every copy untouched.
+- Entries saved within the same second sort in the order they were saved: the first character after
+  the time in an id now counts 32nds of the second.
+- A `.json` data file holds everything it is given: arrays of any size are written whole, and a value
+  without a JSON form is refused instead of being stored as text. Metadata is shortened as before,
+  with a warning.
+- A file whose path would be too long for Windows is refused when it is added to a draft, with a
+  message that says what to shorten. Before, this showed only at sealing.
+- Sealing refuses a draft that still holds a temporary file left by an interrupted write of
+  datman's own files, not only of data files.
+- `.npy` and `.npz` data files keep the name they are given, whatever its letter case.
+- Warnings name the line of your script that called datman, not a line inside datman.
+- Git Bash: `datman setup` refuses a path that lost its backslashes on the way through the shell
+  (`D:Data-Storage`) instead of storing some other folder, and reads `/d/Data-Storage` as
+  `D:/Data-Storage`. A data folder in the configuration must be a full path.
+- datman prints paths with forward slashes, which Git Bash, PowerShell and the Explorer all take.
+- `datman ls -T TAG` leaves out the entries that carry a tag, like `-t '!TAG'` but without the `!`
+  that Git Bash would expand. The same goes for `datman gallery`.
+- `python -m datman` runs the `datman` command.
+- Output of the command to a pipe or a file is written line by line.
+- New: `docs/TUTORIAL.md`, a walk through datman with examples that run.
+
+## 0.1.0 (2026-12-19)
+
+- First version: sealed entries with checksums, mirrored to a remote root; notes, tags and priority
+  in an append-only journal; search, notebook cards and gallery; sync, fetch and verify; the
+  `datman` command.

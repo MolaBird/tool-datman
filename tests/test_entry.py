@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
+import stat
 import sys
 import types
+import warnings
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -191,7 +194,9 @@ def test_a_record_from_a_newer_version_still_loads(tmp_path: Path) -> None:
     (folder / "data" / "a.bin").write_bytes(b"abc")
     (folder / "entry.json").write_text(_util.dump_json(record), encoding="utf-8")
 
-    entry = Entry(folder)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DatmanWarning)
+        entry = Entry(folder)
 
     assert entry.record["datman"] == 7 and entry.record["reviewers"] == ["someone"]
     assert (entry.id, entry.name, entry.tags, entry.priority) == ("20270102-030405-abcd", "from the future", ("x",), 2)
@@ -199,7 +204,8 @@ def test_a_record_from_a_newer_version_still_loads(tmp_path: Path) -> None:
     assert entry.created.utcoffset().total_seconds() == 3600
     assert entry.read("a.bin") == b"abc"
     assert entry.verify() == []
-    assert entry.star().priority == 1
+    with pytest.raises(DatmanError, match="newer datman"):
+        entry.star()
 
 
 def test_a_record_with_only_the_essentials_gets_empty_defaults(tmp_path: Path) -> None:
@@ -692,3 +698,30 @@ def test_text_mode_reads_utf8_whatever_the_locale_of_the_computer(tmp_path: Path
         assert file.read() == "Ta₂O₅ 测试 ✓\n"
     with entry.open("notes.txt", "r", encoding="latin-1") as file:  # an explicit choice still counts
         assert file.read() != "Ta₂O₅ 测试 ✓\n"
+
+
+def test_an_entry_of_a_newer_format_is_read_with_a_warning_and_not_annotated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import datman
+    from datman import entry as entry_module
+
+    monkeypatch.setattr(entry_module, "_warned_formats", set())
+    store = datman.Store(tmp_path / "local", author="A", host="h", project="proj").init()
+    saved = store.save("from the future", {"a.json": {"x": 1}})
+    path = saved.folder / "entry.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    del record["seal"]
+    record["datman"] = 2
+    record["seal"] = _util.seal_of(record)
+    os.chmod(path, stat.S_IWRITE)
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.warns(DatmanWarning, match="newer datman"):
+        entry = store.get(saved.id)
+    assert entry.newer_format and entry.read("a.json") == {"x": 1} and entry.verify() == []
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # said once per process
+        store.get(saved.id)
+    with pytest.raises(DatmanError, match="datman update"):
+        entry.note("no")
+    assert not (entry.folder / "journal.jsonl").exists()
+    assert not saved.newer_format

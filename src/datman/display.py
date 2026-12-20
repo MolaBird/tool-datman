@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unicodedata import east_asian_width
 
-from ._util import flatten, human_size
+from ._util import flatten, human_size, shown
 
 if TYPE_CHECKING:  # for annotations only: nothing here needs more than the documented Entry members
     from .entry import Entry
@@ -163,7 +163,7 @@ def entry_text(entry: Entry) -> str:
         ("tags", ", ".join(entry.tags) or "-"),
         ("size", f"{human_size(entry.size)} in {len(files)} data file{'' if len(files) == 1 else 's'}"),
         ("data", "complete" if entry.complete else "stub (the data files are not in this folder)"),
-        ("folder", str(entry.folder)),
+        ("folder", shown(entry.folder)),
     ]
     sections = {
         "files": _aligned(files),
@@ -345,7 +345,7 @@ def entry_html(entry: Entry) -> str:
         f"<details><summary>metadata ({len(metadata)})</summary>"
         f"{_pairs((key, _short(value)) for key, value in metadata)}</details>",
         f"<details><summary>source</summary>{_pairs(source)}</details>" if source else "",
-        f'<div class="datman-sub">{_esc(entry.folder)}</div>',
+        f'<div class="datman-sub">{_esc(shown(entry.folder))}</div>',
     ]
     return (
         f'{_STYLE}<div class="{_classes("datman-entry", entry)}">'
@@ -532,7 +532,7 @@ def _page_record(entry: Entry) -> dict[str, Any]:
         "notes": entry.notes,
         "files": ", ".join(files[:FILES_SHOWN]) + (f" … and {more} more" if more > 0 else ""),
         "meta": [[key, _short(value)] for key, value in meta_items(entry.meta)],
-        "folder": str(entry.folder),
+        "folder": shown(entry.folder),
         "link": _file_uri(entry.folder),
         "preview": None if preview is None else _file_uri(preview),
     }

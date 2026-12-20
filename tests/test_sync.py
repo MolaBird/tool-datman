@@ -36,7 +36,7 @@ from datman._util import (
     walk_files,
     whoami,
 )
-from datman.errors import ConflictError, EntryNotFound, IntegrityError, NotARootError
+from datman.errors import ConflictError, DatmanError, EntryNotFound, IntegrityError, NotARootError
 from datman.roots import SyncReport, copy_entry, find_folders, init_root, sync_roots
 
 ZONE = timezone(timedelta(hours=-7))
@@ -995,6 +995,40 @@ def test_one_bad_entry_does_not_stop_the_others(local: Path, remote: Path) -> No
 
     again = sync_roots(local, remote)  # the next run tries again
     assert again.pushed == [] and len(again.errors) == 2
+
+
+def test_entries_of_a_newer_format_are_left_exactly_as_they_are(local: Path, remote: Path) -> None:
+    def newer(folder: Path) -> Path:
+        """Turn an entry into one of format 2, sealed by a rule this version does not know."""
+        record = read_json(folder / ENTRY_FILE) | {"datman": 2, "layout": "something this version has never heard of"}
+        record["seal"] = "sha3:" + "0" * 64
+        rewrite(folder / ENTRY_FILE, dump_json(record).encode("utf-8"))
+        return folder
+
+    def state(folder: Path) -> tuple[dict[str, bytes], int]:
+        return {relative: path.read_bytes() for relative, path in walk_files(folder)}, folder.stat().st_mtime_ns
+
+    ordinary = make_entry(local, "exp-a", "ordinary", created=at(2026, 12, 1, 9))
+    only_there = newer(make_entry(remote, "exp-a", "only there", created=at(2026, 12, 1, 10)))
+    only_here = newer(make_entry(local, "exp-a", "only here", created=at(2026, 12, 1, 11)))
+    shared = new_id(at(2026, 12, 1, 12))
+    here = newer(make_entry(local, "exp-a", "on both", created=at(2026, 12, 1, 12), entry_id=shared, events=[note("here", 1)]))
+    there = newer(make_entry(remote, "exp-a", "on both", created=at(2026, 12, 1, 12), entry_id=shared, events=[note("there", 2)]))
+    before = [state(folder) for folder in (only_there, only_here, here, there)]
+
+    report = sync_roots(local, remote, deep=True)
+
+    assert report.pushed == [ident(ordinary)] and report.pulled == [] and report.merged == [] and report.conflicts == []
+    problems = dict(line.split(": ", 1) for line in report.errors)
+    assert set(problems) == {ident(only_there), ident(only_here), shared}
+    assert all("newer datman (format 2" in text and "datman update" in text for text in problems.values())
+    assert [state(folder) for folder in (only_there, only_here, here, there)] == before
+    assert not twin(local, only_there).exists() and not twin(remote, only_here).exists()
+    assert incoming(local) == incoming(remote) == []
+
+    with pytest.raises(DatmanError, match="newer datman"):
+        copy_entry(only_there, local, stub=True)
+    assert not twin(local, only_there).exists() and incoming(local) == []
 
 
 def test_unexpected_errors_are_collected_with_their_type(local: Path, remote: Path, monkeypatch: pytest.MonkeyPatch) -> None:

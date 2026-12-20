@@ -9,7 +9,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import warnings
 from collections.abc import Callable, Iterable, Sequence
 from datetime import datetime
 from pathlib import Path, PurePath
@@ -17,7 +16,7 @@ from typing import IO, Any
 
 from . import _util
 from ._util import DATA_DIR, ENTRY_FILE, JOURNAL_FILE
-from .errors import DatmanError, DatmanWarning, EntryNotFound, IntegrityError, SealedError
+from .errors import DatmanError, EntryNotFound, IntegrityError, SealedError
 from .journal import Event, State, append_event, fold, make_event, merge_events, read_events, reconcile, stamp
 
 
@@ -56,6 +55,10 @@ class Entry:
         self.meta: dict[str, Any] = _mapping(record.get("meta"))
         self.source: dict[str, Any] = _mapping(record.get("source"))
         self.seal = str(record.get("seal", ""))
+        written = record.get("datman")
+        self.newer_format = isinstance(written, int) and written > _util.FORMAT_VERSION
+        if self.newer_format:
+            _warn_newer_format(written)
         self._find_mirrors = mirrors
         self._annotator = (author, host)  # who signs journal events; not the entry's author
         self._mirrors: tuple[Path, ...] | None = None
@@ -221,8 +224,26 @@ class Entry:
         self._mirrors = None
         return self
 
+    @property
+    def environment(self) -> dict[str, Any] | None:
+        """Python and package versions this entry was made with, from the project's environment log; None if unknown."""
+        from . import environment
+
+        for folder in (self.folder, *(() if self._find_mirrors is None else self.folders[1:])):
+            found = environment.lookup(
+                folder.parent.parent, ident=self.source.get("environment"), host=self.host, at=self.sealed
+            )
+            if found is not None:
+                return found
+        return None
+
     def _annotate(self, actions: Sequence[tuple[str, Any]]) -> Entry:
         """Append one event per action to every copy. Every event is validated before any is written."""
+        if self.newer_format:
+            raise DatmanError(
+                f"entry {self.id} was written by a newer datman (format {self.record.get('datman')}); "
+                "this version only reads it. Run `datman update` to annotate it."
+            )
         by, host = self._who()
         events = [make_event(action, value, by=by, host=host) for action, value in actions]
         reached: list[Path] = []
@@ -309,7 +330,7 @@ def _at_least_one_tag(tags: Iterable[str]) -> list[str]:
 
 def _warn(message: str) -> None:
     """Report something that did not stop the operation."""
-    warnings.warn(message, DatmanWarning, stacklevel=4)  # the caller of note(), tag(), ... in the usual case
+    _util.warn(message)
 
 
 # --- record -------------------------------------------------------------------------------
@@ -446,3 +467,16 @@ def _is_event(line: bytes) -> bool:
     except ValueError:
         return False
     return isinstance(event, dict)
+
+
+_warned_formats: set[int] = set()
+
+
+def _warn_newer_format(written: int) -> None:
+    """Say once per process that entries of a format this version does not know are being read."""
+    if written not in _warned_formats:
+        _warned_formats.add(written)
+        _warn(
+            f"some entries were written by a newer datman (format {written}, this version knows "
+            f"{_util.FORMAT_VERSION}): they are read as far as possible. Run `datman update`."
+        )

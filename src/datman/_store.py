@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 import time
-import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from datetime import date, datetime
 from os import PathLike
 from pathlib import Path
 from typing import Any
 
-from . import roots
-from ._util import ENTRY_FILE, ID_LENGTH, WORK_DIR, parse_time, whoami
-from .config import PROJECT_PATTERN, Config, collect_source, config_path, detect_project, load_config
+from . import environment, roots
+from ._util import ENTRY_FILE, ID_LENGTH, WORK_DIR, parse_time, shown, warn, whoami
+from .config import PROJECT_PATTERN, Config, collect_source, config_path, detect_project, hint_unpinned, load_config
 from .draft import Draft
 from .entry import Entry
-from .errors import AmbiguousId, ConfigError, DatmanError, DatmanWarning, EntryNotFound, RemoteUnavailable
+from .errors import AmbiguousId, ConfigError, DatmanError, EntryNotFound, RemoteUnavailable
 from .query import Entries, select
 from .roots import SyncReport
 
@@ -51,6 +50,7 @@ class Store:
         self.default_project: str | None = project
         self.mirror: bool = mirror
         self._remote_state: tuple[float, bool] | None = None
+        self._environment_news: set[str] = set()  # projects whose environment log grew here and not yet on the remote
 
     @classmethod
     def from_config(cls, config: Config | None = None) -> Store:
@@ -124,7 +124,16 @@ class Store:
         `created` backdates the entry, for data that was recorded before it was saved here.
         """
         local = self._writable_local()
+        if not (project or self.default_project):
+            hint_unpinned()
         project = self.project(project)
+        source = collect_source()
+        try:  # best effort, like all provenance
+            if environment.record(local / project, self.host):
+                self._environment_news.add(project)
+            source["environment"] = environment.fingerprint()
+        except Exception:
+            source["environment"] = None
         draft = Draft.create(
             roots.drafts_dir(local, project),
             name=name,
@@ -135,7 +144,7 @@ class Store:
             tags=tags,
             notes=notes,
             priority=priority,
-            source=collect_source(),
+            source=source,
             created=parse_time(created) if created is not None else None,
         )
         return self._attach(draft)
@@ -237,11 +246,16 @@ class Store:
         min_priority: int | None = None,
         limit: int | None = None,
         root: str = "local",
+        fuzzy: bool = False,
     ) -> Entries:
         """Entries matching every given filter, most important first, then newest first.
 
         Hidden entries (priority below 0) are left out unless `hidden=True`. `root` chooses where to
         look: "local" (fast; complete once `sync` has pulled stubs), "remote", or "all".
+
+        With `fuzzy=True` a word of `text` also counts when it is punctuated differently ("r3c2" for
+        "R3-C2") or mistyped: one error in a word of 4 to 7 letters, two in a longer one, none in a
+        word with a digit. Among entries of the same priority the more literal matches come first.
         """
         found = self._scan(
             self._scope(project),
@@ -262,6 +276,7 @@ class Store:
             hidden=hidden,
             min_priority=min_priority,
             limit=limit,
+            fuzzy=fuzzy,
         )
 
     # --- keeping the roots in step ------------------------------------------------------
@@ -361,7 +376,7 @@ class Store:
             raise RemoteUnavailable("no remote data folder is configured: run `datman setup`")
         self._remote_state = None  # ask again rather than trust an old answer
         if not self.remote_ready():
-            raise RemoteUnavailable(f"{self.remote} cannot be reached or is not set up (run `datman setup`)")
+            raise RemoteUnavailable(f"{shown(self.remote)} cannot be reached or is not set up (run `datman setup`)")
 
     def _scope(self, project: str | None) -> str | None:
         """The project a read is limited to; None means every project."""
@@ -385,7 +400,7 @@ class Store:
             if self.remote_ready():
                 chosen.append(("remote", self.remote))
             elif strict or which == "remote":
-                raise RemoteUnavailable(f"the remote {self.remote} cannot be reached or is not set up")
+                raise RemoteUnavailable(f"the remote {shown(self.remote)} cannot be reached or is not set up")
         if which == "local" and not chosen:
             self._local()  # raises when nothing is configured
         return chosen
@@ -418,7 +433,7 @@ class Store:
             try:
                 yield self._entry(folder, location)
             except (OSError, ValueError, DatmanError) as error:
-                warnings.warn(f"skipping unreadable entry {folder}: {error}", DatmanWarning, stacklevel=2)
+                warn(f"skipping unreadable entry {shown(folder)}: {error}")
 
     def _scan(
         self, scope: str | None, which: str, since: datetime | None = None, until: datetime | None = None
@@ -445,15 +460,15 @@ class Store:
         if self.mirror and self.remote is not None:
             try:
                 if not self.remote_ready():
-                    raise RemoteUnavailable(f"{self.remote} cannot be reached or is not set up")
+                    raise RemoteUnavailable(f"{shown(self.remote)} cannot be reached or is not set up")
                 roots.copy_entry(folder, self.remote)
+                project = folder.parent.parent.name
+                if project in self._environment_news:
+                    environment.reconcile(folder.parent.parent, self.remote / project)
+                    self._environment_news.discard(project)
             except (OSError, DatmanError) as error:
                 self._remote_state = None
-                warnings.warn(
-                    f"saved on this computer only; the remote copy is pending ({error}). `datman sync` will catch up.",
-                    DatmanWarning,
-                    stacklevel=2,
-                )
+                warn(f"saved on this computer only; the remote copy is pending ({error}). `datman sync` will catch up.")
         return self._entry(folder, "local")
 
 

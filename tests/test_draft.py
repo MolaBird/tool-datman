@@ -308,6 +308,36 @@ def test_put_json_takes_any_jsonable_object(tmp_path: Path) -> None:
     assert strict_json(draft.put("text.json", "plain text").read_text(encoding="utf-8")) == "plain text"
 
 
+def test_put_json_keeps_everything_or_refuses(tmp_path: Path, np: Any) -> None:
+    draft = new_draft(tmp_path)
+    trace = np.arange(50_000, dtype=float)  # far above what metadata takes: a data file is never shortened
+    stored = strict_json(draft.put("big.json", {"trace": trace, "text": "x" * 5000}).read_text(encoding="utf-8"))
+    assert stored["trace"] == trace.tolist() and stored["text"] == "x" * 5000
+
+    class Simulation:
+        pass
+
+    loop: list[Any] = []
+    loop.append(loop)
+    for obj, reason in (({"sim": Simulation()}, "a Simulation has no JSON form"), ([1, {2, object()}], "a object"), (loop, "nested more than")):
+        with pytest.raises(TypeError, match="cannot be stored as a .json file") as failure:
+            draft.put("refused.json", obj)
+        assert reason in str(failure.value) and "draft.path(name)" in str(failure.value)
+    assert names_in(draft.data) == ["big.json"]  # nothing of the refused ones is left behind
+
+
+def test_metadata_is_never_refused_but_shortened(tmp_path: Path, np: Any) -> None:
+    class Simulation:
+        def __str__(self) -> str:
+            return "S" * 3000
+
+    with pytest.warns(UserWarning, match="too large"):
+        draft = new_draft(tmp_path, meta={"trace": np.zeros(50_000), "sim": Simulation()})
+        draft.put("a.txt", "x")
+        meta = draft.seal(month(tmp_path)).meta
+    assert meta["trace"].startswith("<array shape=(50000,)") and meta["sim"] == "S" * 1000 + "..."
+
+
 def test_put_json_flattens_numpy_values(tmp_path: Path, np: Any) -> None:
     draft = new_draft(tmp_path)
     path = draft.put("values.json", {"n": np.int64(3), "x": np.float32(0.5), "trace": np.array([1.0, np.nan])})
@@ -375,6 +405,17 @@ def test_put_npy_and_npz(tmp_path: Path, np: Any) -> None:
     with np.load(draft.put("pack.npz", {"x": array, "n": range(3)})) as pack:
         assert sorted(pack.files) == ["n", "x"]
         assert np.array_equal(pack["x"], array) and np.array_equal(pack["n"], [0, 1, 2])
+
+
+def test_put_npy_and_npz_keep_the_name_as_given(tmp_path: Path, np: Any) -> None:
+    # numpy appends ".npy" or ".npz" to a file name that does not end in exactly that
+    draft = new_draft(tmp_path)
+    array = np.arange(6).reshape(2, 3)
+    assert np.array_equal(np.load(draft.put("TRACE.NPY", array)), array)
+    with np.load(draft.put("Pack.Npz", {"x": array})) as pack:
+        assert np.array_equal(pack["x"], array)
+    assert names_in(draft.data) == ["Pack.Npz", "TRACE.NPY"]
+    assert draft.seal(month(tmp_path)).files == ("Pack.Npz", "TRACE.NPY")
 
 
 def test_put_never_pickles(tmp_path: Path, np: Any) -> None:
@@ -849,6 +890,33 @@ def test_paths_over_the_budget_stop_sealing_before_anything_is_written(tmp_path:
     assert draft.seal().verify() == []
 
 
+def test_a_path_over_the_budget_is_refused_as_soon_as_the_file_is_named(tmp_path: Path) -> None:
+    draft = new_draft(tmp_path)
+    prefix = f"proj/2026-12/{draft.folder.name}/"
+    draft.path_budget = len(prefix + "data/just-fits.bin")
+    export = tmp_path / "export"
+    (export / "deep").mkdir(parents=True)
+    (export / "ok.bin").write_bytes(b"1")
+    (export / "deep" / "a-long-file-name.bin").write_bytes(b"2")
+
+    attempts = (
+        lambda: draft.path("one-too-many.bin"),
+        lambda: draft.put("sweep/far-too-long-a-name.bin", b"1"),
+        lambda: draft.add(export / "deep" / "a-long-file-name.bin"),
+        lambda: draft.add(export, "e"),  # "e/ok.bin" would fit, "e/deep/a-long-file-name.bin" would not
+    )
+    for attempt in attempts:
+        with pytest.raises(ValueError, match="shorten the file name") as failure:
+            attempt()
+        assert f"and {draft.path_budget} is the most" in str(failure.value)
+    assert names_in(draft.data) == []  # nothing was written, no folder was made
+    assert files_of(export) == {"ok.bin": b"1", "deep/a-long-file-name.bin": b"2"}
+
+    assert draft.put("just-fits.bin", b"3").name == "just-fits.bin"  # exactly at the limit
+    draft.path_budget = None  # a draft that no store has given a limit takes any length
+    assert draft.path("one-too-many.bin").name == "one-too-many.bin"
+
+
 def test_names_that_would_not_survive_elsewhere_stop_sealing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     draft = new_draft(tmp_path)
     path = draft.put("fine.bin", b"1")
@@ -1110,7 +1178,7 @@ def test_a_with_block_that_fails_keeps_the_draft_and_says_where(tmp_path: Path, 
     assert draft.entry is None and not month(tmp_path).exists()
     assert files_of(draft.data) == {"a.bin": b"abc"}
     report = capsys.readouterr().err
-    assert report.count("\n") == 1 and str(draft.folder) in report and "datman drafts" in report
+    assert report.count("\n") == 1 and _util.shown(draft.folder) in report and "datman drafts" in report
 
     reopened = Draft.open(draft.folder)
 
@@ -1208,7 +1276,15 @@ def test_a_file_left_by_a_write_that_was_cut_off_blocks_sealing(tmp_path: Path) 
     assert "data/.0a1b2c3d.trace.npy" in str(failure.value) and not month(tmp_path).exists()
 
     leftover.unlink()
-    assert draft.seal(month(tmp_path)).files == ("scan.csv",)
+    for name in (".draft.json.0a1b2c3d.tmp", ".preview.png.0a1b2c3d.tmp", "data/.scan.csv.0a1b2c3d.tmp"):
+        leftover = draft.folder / name  # what an atomic write of datman's own files goes to first
+        leftover.write_bytes(b"half of the fi")
+        with pytest.raises(DatmanError, match="did not finish") as failure:
+            draft.seal(month(tmp_path))
+        assert name in str(failure.value) and not month(tmp_path).exists()
+        leftover.unlink()
+    (draft.data / ".hidden.0a1b2c3d.txt").write_text("a file of the user that only looks similar", encoding="utf-8")
+    assert draft.seal(month(tmp_path)).files == (".hidden.0a1b2c3d.txt", "scan.csv")
 
 
 def test_a_journal_placed_in_a_draft_blocks_sealing(tmp_path: Path) -> None:

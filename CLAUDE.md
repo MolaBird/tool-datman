@@ -12,7 +12,7 @@ Ruiheng Yin@XiaoXin UCRT64 ~/CodeSpace
 $ ls
 etc-tantala_fab_gds/              sim-Olayout/                  sim-pinhole_diffraction/      sim-tantala_grating_coupler/
 exp-cavity_scan/                  sim-parabolic_objective/      sim-ppc_optimization-comsol/  sim-tantala_nanobeam-backup/
-sim-black_body_radiation/         sim-pcc_optimization-tidy3d/  sim-reflective_objective/     tool-data_management/
+sim-black_body_radiation/         sim-pcc_optimization-tidy3d/  sim-reflective_objective/     tool-datman/
 sim-dipole_induced_transparency/  sim-photon_scattering/        sim-scattering_in_Qdevice/
 "
 Each project is linked to a github repo. But I want to store the data out of the project folder.

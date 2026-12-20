@@ -1,15 +1,17 @@
 """Filtering and sorting of entries, and `Entries`: the list that search results come in.
 
 Works on entry-like objects through the documented `Entry` members only. Results are ordered by
-priority (highest first), then by creation time (newest first).
+priority (highest first), then by creation time (newest first). In a fuzzy search, entries of the
+same priority are ordered by how literally they hold the words, before their age.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import webbrowser
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, SupportsIndex, overload
@@ -30,6 +32,7 @@ COLUMNS = ("id", "name", "project", "created", "author", "host", "tags", "priori
 REPR_ROWS = 50  # entries a result shows of itself in the terminal
 
 _MISSING: Any = object()
+_TOKEN = re.compile(r"\d+\.\d+|[^\W_]+|\n")  # a decimal number, a run of letters and digits, or a line end
 
 
 def matches(
@@ -45,9 +48,10 @@ def matches(
     where: Where | None = None,
     hidden: bool = False,
     min_priority: int | None = None,
+    fuzzy: bool = False,
 ) -> bool:
     """True if the entry passes every given filter."""
-    checks = _checks(
+    checks, _distances = _checks(
         text=text,
         tags=tags,
         since=since,
@@ -58,17 +62,21 @@ def matches(
         where=where,
         hidden=hidden,
         min_priority=min_priority,
+        fuzzy=fuzzy,
     )
     return all(check(entry) for check in checks)
 
 
 def select(entries: Iterable[Entry], *, limit: int | None = None, **filters: Any) -> Entries:
-    """The entries that pass the filters of `matches`: highest priority first, then newest; at most `limit`."""
+    """The entries that pass the filters of `matches`: highest priority first, then newest; at most `limit`.
+
+    With `fuzzy=True`, entries of the same priority that hold the words of `text` more literally come first.
+    """
     if limit is not None and limit < 0:
         raise ValueError(f"limit must be 0 or more, got {limit}")
-    checks = _checks(**filters)
+    checks, distances = _checks(**filters)
     found = Entries(entry for entry in entries if all(check(entry) for check in checks))
-    found.sort(key=lambda entry: (entry.priority, entry.created, entry.id), reverse=True)
+    found.sort(key=lambda entry: (entry.priority, -distances.get(entry.id, 0), entry.created, entry.id), reverse=True)
     return found if limit is None else found[:limit]
 
 
@@ -84,13 +92,15 @@ def _checks(
     where: Where | None = None,
     hidden: bool = False,
     min_priority: int | None = None,
-) -> list[Check]:
-    """One test per active filter, cheapest first.
+    fuzzy: bool = False,
+) -> tuple[list[Check], dict[str, int]]:
+    """One test per active filter, cheapest first, and the distances a fuzzy `text` test notes down (entry id -> distance).
 
     Tests on the sealed record come before those on tags, notes and priority, which make an entry
     read its journal. A callable `where` runs last: it is the caller's code and may open data files.
     """
     checks: list[Check] = []
+    distances: dict[str, int] = {}
     if since is not None:
         start = parse_time(since)
         checks.append(lambda entry: entry.created >= start)
@@ -121,12 +131,22 @@ def _checks(
         present, absent = _tag_sets(tags)
         checks.append(lambda entry: _carries(entry, present, absent))
     words = _words(text)
-    if words:
+    if words and fuzzy:
+        loosely = _Fuzzy(words)
+
+        def comes_close(entry: Entry) -> bool:
+            distance = loosely.distance(_searchable(entry))
+            if distance is not None:
+                distances[entry.id] = distance
+            return distance is not None
+
+        checks.append(comes_close)
+    elif words:
         checks.append(lambda entry: _mentions(entry, words))
     if callable(where):
         predicate = where
         checks.append(lambda entry: bool(predicate(entry)))
-    return checks
+    return checks, distances
 
 
 def _words(text: str | Iterable[str] | None) -> list[str]:
@@ -178,12 +198,110 @@ def _carries(entry: Entry, present: set[str], absent: set[str]) -> bool:
     return present <= carried and absent.isdisjoint(carried)
 
 
-def _mentions(entry: Entry, words: Iterable[str]) -> bool:
-    """Is every word found in what the `text` filter looks at: id, name, project, author, tags, notes, metadata?"""
+def _searchable(entry: Entry) -> str:
+    """What the `text` filter looks at, caseless: the id, then name, project, author, tags, notes and metadata, one per line."""
     fields = [entry.id, entry.name, entry.project, entry.author, *entry.tags, entry.notes]
     fields += [f"{key}={value}" for key, value in display.meta_items(entry.meta)]
-    searchable = "\n".join(fields).casefold()
+    return "\n".join(fields).casefold()
+
+
+def _mentions(entry: Entry, words: Iterable[str]) -> bool:
+    """Is every word found literally in the searchable text of the entry?"""
+    searchable = _searchable(entry)
     return all(word in searchable for word in words)
+
+
+def _typo_limit(word: str) -> int:
+    """Typing errors a fuzzy search forgives in a word: none below 4 letters or with a digit in it, one below 8 letters, else two."""
+    if len(word) < 4 or any(letter.isdigit() for letter in word):
+        return 0
+    return 1 if len(word) < 8 else 2
+
+
+def _typos(word: str, token: str, limit: int) -> int:
+    """Edits (a letter missing, added or wrong, two neighbours swapped) that turn `word` into a beginning of `token`.
+
+    Counting stops above `limit`, which is reported as `limit + 1`.
+    """
+    if len(token) < len(word) - limit:
+        return limit + 1
+    token = token[: len(word) + limit]  # a longer beginning cannot be any closer
+    two_up: list[int] = []
+    above = list(range(len(token) + 1))
+    for i, letter in enumerate(word, 1):
+        row = [i]
+        for j, other in enumerate(token, 1):
+            edits = min(above[j] + 1, row[j - 1] + 1, above[j - 1] + (letter != other))
+            if i > 1 and j > 1 and letter == token[j - 2] and word[i - 2] == other:
+                edits = min(edits, two_up[j - 2] + 1)
+            row.append(edits)
+        if min(row) > limit:
+            return limit + 1
+        two_up, above = above, row
+    return min(above)
+
+
+class _Fuzzy:
+    """Tells how loosely a text holds the words of a query.
+
+    Per word: 0 when it is there literally; 1 when it is there once punctuation and spaces are left
+    out on both sides ("r3c2" for "R3-C2"), within one line, from the beginning of a word on, and
+    with decimal numbers kept whole; 2 or 3 when a word of the text begins with it apart from one or
+    two typing errors (`_typo_limit`; an error in the first letter counts twice). A query word
+    without a letter, a number, is only ever taken literally. The first line of a text is its entry
+    id, where typing errors are not looked for: its last part is random letters. What a word of a
+    text did for a query word is remembered, so a scan compares each distinct word only once.
+    """
+
+    def __init__(self, words: Sequence[str]) -> None:
+        self._words: list[tuple[str, str, int, dict[str, int]]] = []
+        for word in words:
+            plain = "".join(_TOKEN.findall(word))
+            if not any(letter.isalpha() for letter in plain):
+                plain = ""  # a number: "155" must not find the time 15:52
+            self._words.append((word, plain, _typo_limit(plain), {}))
+
+    def distance(self, text: str) -> int | None:
+        """The sum over the query words for a caseless text; None if one of them is nowhere near it."""
+        total = 0
+        tokens: list[str] | None = None
+        squeezed = ""
+        for word, plain, limit, known in self._words:
+            if word in text:
+                continue
+            if tokens is None:
+                tokens = _TOKEN.findall(text)
+                squeezed = "".join(tokens)  # the line ends stay, so nothing is found across two fields
+            if len(plain) > 2 and plain in squeezed and _begins_a_word(plain, tokens):
+                total += 1
+                continue
+            closest = limit + 1
+            past_id = tokens.index("\n") + 1 if limit and "\n" in tokens else len(tokens)
+            for token in tokens[past_id:]:
+                typos = known.get(token)
+                if typos is None:
+                    typos = known[token] = _misspelled(plain, token, limit)
+                if typos < closest:
+                    closest = typos
+            if closest > limit:
+                return None
+            total += 1 + closest
+        return total
+
+
+def _begins_a_word(plain: str, tokens: Sequence[str]) -> bool:
+    """Is `plain` found in the tokens run together, starting where one of them starts?"""
+    return any(
+        token[0] == plain[0] and "".join(tokens[index : index + len(plain)]).startswith(plain)
+        for index, token in enumerate(tokens)
+    )
+
+
+def _misspelled(word: str, token: str, limit: int) -> int:
+    """`_typos`, with an error in the first letter counted twice."""
+    if token[0] == word[0]:
+        return _typos(word, token, limit)
+    return _typos(word, token, limit - 1) + 1 if limit > 1 else limit + 1
 
 
 def _row(entry: Entry) -> dict[str, Any]:

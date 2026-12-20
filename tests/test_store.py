@@ -13,7 +13,7 @@ import pytest
 
 import datman
 from datman import Entry, Store
-from datman._util import ENTRY_FILE, JOURNAL_FILE, month_of, read_json
+from datman._util import ENTRY_FILE, JOURNAL_FILE, month_of, read_json, shown
 from datman.roots import init_root
 
 
@@ -106,7 +106,7 @@ def test_a_one_shot_save_that_fails_keeps_what_it_had_written(store: Store, caps
 
     assert len(store.find()) == 0
     [kept] = store.drafts()
-    assert f"draft {kept.id} kept at {kept.folder}" in capsys.readouterr().err
+    assert f"draft {kept.id} kept at {shown(kept.folder)}" in capsys.readouterr().err
     assert (kept.data / "scan.csv").read_text(encoding="utf-8") == "x,y\n1,2\n"
 
     entry = kept.seal()  # nothing has to be measured again
@@ -145,6 +145,48 @@ def test_find_filters_and_puts_important_entries_first(store: Store) -> None:
     assert names(store.find(min_priority=1)) == ["old"]
     assert names(store.find(since="2026-12-01T09:30", limit=1)) == ["new"]
     assert store.last().name == "new"
+
+
+def test_a_warning_names_the_line_that_called_datman(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Python shows a warning with the file and line it is attributed to: that should be the user's, whatever the way in.
+    store = datman.Store(tmp_path / "local", tmp_path / "remote", author="A", host="h", project="proj").init()
+    monkeypatch.setattr(store, "remote_ready", lambda: False)
+    monkeypatch.setattr(datman, "_default", store)
+
+    with pytest.warns(datman.DatmanWarning, match="saved on this computer only") as caught:
+        store.save("through the store", {"a.txt": "x"})
+        datman.save("through the module", {"a.txt": "x"})
+        with store.new("through a draft") as draft:
+            draft.put("a.txt", "x")
+        store.new("sealed by hand").seal()
+    assert [Path(warning.filename).name for warning in caught] == [Path(__file__).name] * 4
+
+    monkeypatch.setattr(store, "remote_ready", lambda: True)
+    with pytest.warns(datman.DatmanWarning, match="too large") as caught:
+        store.save("with metadata too large to keep", {"a.txt": "x"}, meta={"trace": bytearray_like(20_000)})
+    assert {Path(warning.filename).name for warning in caught} == {Path(__file__).name}
+
+
+class bytearray_like:
+    """Something that looks like a large numpy array."""
+
+    def __init__(self, size: int) -> None:
+        self.size, self.shape, self.dtype = size, (size,), "float64"
+
+    def tolist(self) -> list[float]:
+        return [0.0] * self.size
+
+
+def test_entries_saved_within_one_second_keep_their_order(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datman import _util
+
+    monkeypatch.setattr(_util, "_last_id", "")
+    saved = [store.save(f"run {number}", {"a.txt": "x"}, created="2026-12-01T10:00:00") for number in range(6)]
+
+    assert names(store.find()) == [entry.name for entry in saved[::-1]]  # newest first, although all carry the same time
+    assert store.last().name == "run 5"
+    assert len({entry.id[:17] for entry in saved}) == 6  # and their ids differ right after the time
+    assert {entry.record["created"] for entry in saved} == {saved[0].record["created"]}
 
 
 def test_annotations_reach_both_copies_and_survive_reloading(store: Store) -> None:
@@ -248,3 +290,17 @@ def test_module_level_functions_use_the_configured_store(tmp_path: Path) -> None
     assert datman.last() == entry
     assert datman.status()["entries"] == {"demo": 1}
     assert datman.status()["remote"] is None
+
+
+def test_a_fuzzy_search_forgives_typing_errors_in_sealed_text_and_later_notes(store: Store) -> None:
+    ring = store.save("ring R3-C2, TE sweep", {"a.txt": "x"}, notes="clean lorentzian", meta={"laser": {"power_mW": 1.5}})
+    other = store.save("grating coupler v7", {"a.txt": "x"}, tags="reference")
+    assert store.find("lorentizan") == [] and store.find("r3c2") == []
+    assert store.find("lorentizan r3c2", fuzzy=True) == [ring]
+    assert store.find("refernce", fuzzy=True) == [other]
+    assert store.find("powermw", fuzzy=True) == [ring]  # a metadata key, written without its underscore
+
+    other.note("fano lineshape after all")
+    assert store.find("lineshpae", fuzzy=True) == [other]
+    assert store.find("lineshape") == store.find("lineshape", fuzzy=True) == [other]
+    assert store.find("lorentzian sweep", fuzzy=True, project="*", root="all") == [ring]

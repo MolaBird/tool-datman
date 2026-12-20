@@ -11,13 +11,14 @@ a journal of later notes. Entries are written to a local root and mirrored to a 
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime
 from os import PathLike
 from typing import Any
 
+from . import updates
 from ._store import ALL_PROJECTS, Store
 from .config import Config, load_config
 from .draft import Draft
@@ -80,6 +81,7 @@ def store() -> Store:
     global _default
     if _default is None:
         _default = Store.from_config()
+        updates.remind()
     return _default
 
 
@@ -102,6 +104,7 @@ def configure(
         project=config.project if project is _UNSET else project,
         mirror=config.mirror if mirror is _UNSET else mirror,
     )
+    updates.remind()
     return _default
 
 
@@ -174,8 +177,12 @@ def find(
     min_priority: int | None = None,
     limit: int | None = None,
     root: str = "local",
+    fuzzy: bool = False,
 ) -> Entries:
-    """Entries matching every given filter, most important first, then newest first."""
+    """Entries matching every given filter, most important first, then newest first.
+
+    `fuzzy=True` also accepts words of `text` that are punctuated differently or mistyped.
+    """
     return store().find(
         text,
         project=project,
@@ -190,6 +197,7 @@ def find(
         min_priority=min_priority,
         limit=limit,
         root=root,
+        fuzzy=fuzzy,
     )
 
 

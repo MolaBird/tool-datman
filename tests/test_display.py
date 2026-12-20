@@ -18,6 +18,7 @@ from unicodedata import east_asian_width
 import pytest
 
 from datman import display
+from datman._util import shown
 from datman.display import entries_html, entries_table, entry_html, entry_line, entry_text, gallery_page, meta_items
 
 CREATED = datetime(2026, 12, 16, 21, 58, 6, tzinfo=timezone(timedelta(hours=-7)))
@@ -203,7 +204,7 @@ def test_entry_text_says_everything() -> None:
             "  tags      good, manual",
             "  size      1.3 MB in 2 data files",
             "  data      complete",
-            f"  folder    {FOLDER}",
+            f"  folder    {shown(FOLDER)}",
             "",
             "files",
             "  raw/trace-001.npy  1.2 MB",
@@ -242,7 +243,7 @@ def test_entry_text_of_a_bare_entry_has_no_empty_sections() -> None:
             "  tags      -",
             "  size      0 B in 0 data files",
             "  data      complete",
-            f"  folder    {FOLDER}",
+            f"  folder    {shown(FOLDER)}",
         ]
     )
 
@@ -380,7 +381,7 @@ def test_entry_html_shows_the_whole_entry() -> None:
         "<details><summary>source</summary>",
         '<span class="datman-key">commit</span><span>3f2a9c1</span>',
         '<span class="datman-key">python</span><span>3.12.10</span>',
-        f"{FOLDER}</div>",
+        f"{shown(FOLDER)}</div>",
         "no preview",
     ):
         assert expected in html
@@ -612,7 +613,7 @@ def test_gallery_page_embeds_the_entries_as_data(png: Path) -> None:
             ["fit", "null"],
             ["sweep_nm", "[1550.0, 1551.0]"],
         ],
-        "folder": str(FOLDER),
+        "folder": shown(FOLDER),
         "link": FOLDER.as_uri(),
         "preview": png.as_uri(),
     }

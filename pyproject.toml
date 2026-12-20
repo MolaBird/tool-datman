@@ -19,6 +19,9 @@ datman = "datman.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+datman = ["CHANGELOG.md"]
+
 [tool.setuptools.dynamic]
 version = { attr = "datman.__version__" }
 

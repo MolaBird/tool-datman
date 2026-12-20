@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import random
 import sys
 import tempfile
 import webbrowser
@@ -12,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from datman import display
+from datman import display, query
 from datman.query import COLUMNS, Entries, matches, select
 
 
@@ -319,6 +320,156 @@ def test_limit_applies_after_sorting() -> None:
     assert select(ALL, tags="good", limit=1) == [COARSE]
     with pytest.raises(ValueError, match="limit"):
         select(ALL, limit=-1)
+
+
+# --- fuzzy text -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("cavty", [COARSE, FINE]),  # a letter missing
+        ("cavitty", [COARSE, FINE]),  # a letter too many
+        ("cavoty", [COARSE, FINE]),  # a wrong letter
+        ("caivty", [COARSE, FINE]),  # two neighbours swapped
+        ("rnig", [RING, OLD]),  # four letters are enough for one error ...
+        ("rng", []),  # ... three are not
+        ("novmber", [OLD]),  # one error in a word of up to seven letters ...
+        ("nvmber", []),  # ... but not two
+        ("resnoatro", [RING]),  # two errors from eight letters on ...
+        ("rsenoatro", []),  # ... but not three
+        ("lovelase", [COARSE, FINE, OLD]),  # in any field, like an exact search
+        ("hoper", [RING]),
+        ("reson", [RING]),  # the beginning of a word is enough, as it is without errors ...
+        ("resno", [RING]),  # ... and may be mistyped as well
+        ("bavity", []),  # an error in the first letter counts twice: too many for a short word ...
+        ("xesonator", [RING]),  # ... and all that a long one can take
+        ("xesonatro", []),
+        ("chip7", [FINE]),  # punctuation and spaces do not matter: "chip-7"
+        ("chip_7", [FINE]),
+        ("timeconstant", [FINE]),  # "time_constant"
+        ("Ring-Resonator", [RING]),
+        ("1551", [FINE]),  # a number is found as it is ...
+        ("1552", []),  # ... and never loosely:
+        ("15500", []),  # not with its decimal point dropped ("1550.0", "0.3") ...
+        ("003", []),
+        ("20261216215806", []),  # ... nor with any other punctuation dropped, the dashes of an id included
+        ("16215", []),  # ("...1216-2158...")
+        ("215806-k3f9", [FINE]),
+        ("chip8", []),  # nor is a word with a digit in it
+        ("good cavty", [COARSE, FINE]),  # exact and loose words mix ...
+        ("todo cavty", []),  # ... and every one of them has to be found
+        (["cavty", "GOOD"], [COARSE, FINE]),
+        ("cavity", [COARSE, FINE]),  # what matches exactly still matches
+        ("zebra", []),
+    ],
+)
+def test_fuzzy_text(text: Any, expected: list[FakeEntry]) -> None:
+    assert select(ALL, text=text, fuzzy=True) == expected
+    assert [entry for entry in ALL if matches(entry, text=text, fuzzy=True)] == [entry for entry in ALL if entry in expected]
+    assert select(reversed(ALL), text=text, fuzzy=True) == expected  # whatever was looked at before
+
+
+def test_text_is_exact_unless_fuzzy_is_asked_for() -> None:
+    for text in ("cavty", "chip7", "rnig", "timeconstant"):
+        assert select(ALL, text=text) == [] == select(ALL, text=text, fuzzy=False)
+        assert select(ALL, text=text, fuzzy=True) != []
+    assert not matches(FINE, text="cavty") and matches(FINE, text="cavty", fuzzy=True)
+
+
+def test_fuzzy_changes_nothing_without_text_and_combines_with_the_other_filters() -> None:
+    assert select(ALL, fuzzy=True) == VISIBLE
+    assert select(ALL, hidden=True, fuzzy=True) == [*VISIBLE, DARK]
+    assert select(ALL, text="cavty", tags="manual", fuzzy=True) == [FINE]
+    assert select(ALL, text="cavty", where={"power_mW": 1.5}, fuzzy=True) == [COARSE]
+    assert select(ALL, text="cavty", where=lambda entry: entry.size > 0, fuzzy=True) == [FINE]
+    assert select(ALL, text="sautrated", fuzzy=True) == [] and select(ALL, text="sautrated", fuzzy=True, hidden=True) == [DARK]
+    assert select(ALL, text="cavty", fuzzy=True, limit=1) == [COARSE]
+
+
+def test_fuzzy_puts_the_more_literal_match_first_within_one_priority() -> None:
+    literal = make("2026-12-01 10:00:00", "aaaa", name="lorentzian fit")
+    apart = make("2026-12-02 10:00:00", "bbbb", name="lorent-zian fit")
+    one_error = make("2026-12-03 10:00:00", "cccc", name="lorentzain fit")
+    two_errors = make("2026-12-04 10:00:00", "dddd", name="lorenztain fit")
+    starred = make("2026-11-01 10:00:00", "eeee", name="lorenztain, but important", priority=1)
+    entries = [two_errors, starred, apart, literal, one_error]
+    assert select(entries, text="lorentzian", fuzzy=True) == [starred, literal, apart, one_error, two_errors]
+    assert select(entries, text="lorentzian") == [literal]
+    assert select(entries, text="fit lorentzian", fuzzy=True) == [literal, apart, one_error, two_errors]
+    assert display._by_priority(select(entries, text="lorentzian", fuzzy=True)) == [starred, literal, apart, one_error, two_errors]
+
+
+def test_fuzzy_ignores_punctuation_only_from_the_beginning_of_a_word() -> None:
+    entry = make("2026-12-01 10:00:00", "aaaa", name="chip W12, TE sweep", meta={"laser": {"power_mW": 12, "detuning": 1.25}})
+    assert select([entry], text="chipw12", fuzzy=True) == [entry]  # "chip W12"
+    assert select([entry], text="w12te", fuzzy=True) == [entry]  # "W12, TE"
+    assert select([entry], text="w12tesw", fuzzy=True) == [entry]  # ... and it may end inside a word
+    assert select([entry], text="ipw12", fuzzy=True) == []  # but not begin inside "chip"
+    other = make("2026-12-01 10:00:00", "bbbb", name="ring", meta={"laser": {"power_mW": 12, "detuning": 1.25}})
+    assert select([other], text="w12", fuzzy=True) == []  # "power_mW=12" is not the chip W12
+    assert select([other], text="125", fuzzy=True) == []  # nor is 1.25 the number 125
+    assert select([other], text="1.25", fuzzy=True) == [other] == select([other], text="mw=12", fuzzy=True)  # literally, as ever
+    timed = make("2026-12-01 10:00:00", "cccc", notes="[2026-12-19 15:52 Ada Lovelace] repeat")
+    assert select([timed], text="155", fuzzy=True) == [] == select([timed], text="1552", fuzzy=True)  # 15:52 is not 155
+    assert select([timed], text="15:52", fuzzy=True) == [timed]
+
+
+def test_fuzzy_finds_nothing_across_two_fields_and_no_typing_errors_in_the_id() -> None:
+    glued = make("2026-12-01 10:00:00", "0mze", name="bragg mirror", notes="a line that ends in ze\nbra begins the next")
+    assert select([glued], text="zebra", fuzzy=True) == []  # neither "...0mze" + "bragg..." nor the two lines of the note
+    assert select([glued], text="braggmirror", fuzzy=True) == [glued]  # within one field it does
+
+    random_part = make("2026-12-01 10:00:00", "rnig", name="disk")
+    assert select([random_part], text="ring", fuzzy=True) == []  # the id is not a word somebody mistyped
+    assert select([random_part], text="rnig", fuzzy=True) == [random_part]  # as it is, it is found
+    assert select([random_part], text="100000rnig", fuzzy=True) == [random_part]  # also without its dash
+    assert select([random_part], text="dsik", fuzzy=True) == [random_part]
+
+
+def test_a_misspelling_in_the_data_is_found_by_the_right_word() -> None:
+    entry = make("2026-12-01 10:00:00", "aaaa", notes="strong resonnance near the band edge")
+    assert select([entry], text="resonance") == []
+    assert select([entry], text="resonance", fuzzy=True) == [entry]
+
+
+@pytest.mark.parametrize(
+    ("word", "limit"),
+    [("abc", 0), ("abcd", 1), ("abcdefg", 1), ("abcdefgh", 2), ("lorentzian", 2), ("r3c2", 0), ("w12abcdefg", 0), ("", 0)],
+)
+def test_how_many_typing_errors_a_word_may_have(word: str, limit: int) -> None:
+    assert query._typo_limit(word) == limit
+
+
+def test_counting_typing_errors_agrees_with_the_textbook_table() -> None:
+    def table(word: str, token: str) -> int:
+        """Fewest edits from `word` to any beginning of `token`, by the full table (optimal string alignment)."""
+        rows = [[max(i, j) if 0 in (i, j) else 0 for j in range(len(token) + 1)] for i in range(len(word) + 1)]
+        for i in range(1, len(word) + 1):
+            for j in range(1, len(token) + 1):
+                rows[i][j] = min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + (word[i - 1] != token[j - 1]))
+                if i > 1 and j > 1 and word[i - 1] == token[j - 2] and word[i - 2] == token[j - 1]:
+                    rows[i][j] = min(rows[i][j], rows[i - 2][j - 2] + 1)
+        return min(rows[len(word)])
+
+    chance = random.Random(20261219)
+    for _ in range(4000):
+        word = "".join(chance.choice("abcd") for _ in range(chance.randint(1, 9)))
+        token = "".join(chance.choice("abcd") for _ in range(chance.randint(0, 12)))
+        limit = chance.randint(0, 3)
+        assert query._typos(word, token, limit) == min(table(word, token), limit + 1), (word, token, limit)
+    assert query._typos("lorentizan", "lorentzian", 2) == 1  # a swap is one error
+    assert query._typos("lorenz", "lorentzian", 1) == 1  # against the beginning of a longer word
+    assert query._typos("thermal", "terminal", 1) == 2  # reported as limit + 1
+
+
+def test_a_fuzzy_search_compares_each_distinct_word_of_the_data_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    compared: list[str] = []
+    counting = query._typos
+    monkeypatch.setattr(query, "_typos", lambda word, token, limit: compared.append(token) or counting(word, token, limit))
+    entries = [make(f"2026-12-01 10:00:{second:02d}", "aaaa", name="cavity scan fine", notes="cavity again") for second in range(30)]
+    assert len(select(entries, text="cavty", fuzzy=True)) == 30
+    assert sorted(compared) == sorted(set(compared)) and "cavity" in compared
 
 
 def test_select_gives_entries_from_any_iterable() -> None:

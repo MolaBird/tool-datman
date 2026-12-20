@@ -32,7 +32,8 @@ RECORD_KEYS = (
 PREVIEW_DPI = 110
 
 _DRAFTS_AREA = (_util.WORK_DIR, "drafts")  # drafts live in <root>/.datman/drafts/<project>/<folder>
-_UNFINISHED = re.compile(r"\.[0-9a-f]{8}\..+")  # the temporary name a file is written under (`_replacing`)
+# The temporary names a file is written under: `.<8 hex>.<name>` (`_replacing`) and `.<name>.<8 hex>.tmp` (`write_atomic`).
+_UNFINISHED = re.compile(r"\.[0-9a-f]{8}\..+|\..+\.[0-9a-f]{8}\.tmp")
 _TEXT_SUFFIXES = (".txt", ".md", ".log")
 _FIGURE_SUFFIXES = (".png", ".jpg", ".jpeg", ".pdf", ".svg")
 _IMAGE_SIGNATURES = ((b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"), (b"GIF89a", ".gif"))
@@ -93,14 +94,15 @@ class Draft:
             "project": _clean_project(project),
             "author": str(author),
             "host": str(host),
-            "created": _util.parse_time(created or _util.now()).astimezone().replace(microsecond=0),
+            "created": _util.parse_time(created or _util.now()).astimezone(),
             "meta": _mapping(meta, "meta"),
             "tags": _util.clean_tags(tags),
             "notes": notes,
             "priority": _util.clean_priority(priority),
             "source": _mapping(source, "source"),
         }
-        header["id"], folder = _claim_folder(Path(drafts_dir), header["name"], header["created"])
+        header["id"], folder = _claim_folder(Path(drafts_dir), header["name"], header["created"])  # the id uses the fraction
+        header["created"] = header["created"].replace(microsecond=0)
         try:
             draft = cls(folder, header)
             draft.data.mkdir()
@@ -127,7 +129,9 @@ class Draft:
     def path(self, name: str | os.PathLike[str]) -> Path:
         """`data/<name>` with its parent folders created, for writing a file with any library."""
         self._require_open()
-        target = self.data / relative_name(name)
+        relative = relative_name(name)
+        self._check_length(relative)
+        target = self.data / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         return target
 
@@ -156,15 +160,16 @@ class Draft:
         if source.is_dir():
             if _is_inside(self.folder, source):
                 raise ValueError(f"cannot add {source}: it contains the draft itself")
-            target.mkdir(exist_ok=True)
             pairs = [(path, target / relative) for relative, path in _util.walk_files(source)]
         else:
             pairs = [(source, target)]
         for _old, new in pairs:
-            relative_name(new.relative_to(self.data))
+            self._check_length(relative_name(new.relative_to(self.data)))
         taken = [new.relative_to(self.data).as_posix() for _old, new in pairs if new.exists()]
         if taken:
             raise FileExistsError(f"add() never overwrites; these are in the draft already:{_listing(taken)}")
+        if source.is_dir():
+            target.mkdir(exist_ok=True)
         for old, new in pairs:
             new.parent.mkdir(parents=True, exist_ok=True)
             if move:
@@ -284,6 +289,17 @@ class Draft:
                 + _listing(problems)
             )
 
+    def _check_length(self, relative: str) -> None:
+        """Refuse a data file whose path could not be sealed, at the moment it is named: before anything is written."""
+        if self.path_budget is None:
+            return
+        length = len(f"{self.project}/{_util.month_of(self.id)}/{self.folder.name}/{DATA_DIR}/{relative}")
+        if length > self.path_budget:
+            raise ValueError(
+                f"{relative!r} would be stored under a path of {length} characters, and {self.path_budget} is the "
+                "most that fits on Windows here: shorten the file name, its folders or the name of the entry"
+            )
+
     def _check_names(self, names: Sequence[str], folder: str) -> None:
         """Every file must be storable on any root, under a path that is short enough."""
         unportable = [problem for problem in map(_portability_problem, names) if problem] + _case_clashes(names)
@@ -370,7 +386,7 @@ class Draft:
             self.checkpoint()
         except Exception:  # the error that ended the block matters more than a header that cannot be saved
             pass
-        print(f"datman: draft {self.id} kept at {self.folder} ('datman drafts' lists unfinished drafts)", file=sys.stderr)
+        print(f"datman: draft {self.id} kept at {_util.shown(self.folder)} ('datman drafts' lists unfinished drafts)", file=sys.stderr)
 
     def __repr__(self) -> str:
         return f"Draft({self.id} {self.project} {self.name!r})"
@@ -599,7 +615,15 @@ def _write_text(obj: Any, path: Path) -> None:
 
 
 def _write_json(obj: Any, path: Path) -> None:
-    path.write_bytes(_util.dump_json(_util.to_jsonable(obj)).encode("utf-8"))
+    """As JSON, and whole: unlike metadata, a data file is never shortened, so what has no JSON form is refused."""
+    try:
+        plain = _util.to_jsonable(obj, strict=True)
+    except TypeError as error:
+        raise TypeError(
+            f"this cannot be stored as a .json file: {error}. Convert it first, or write the file yourself "
+            "to draft.path(name)"
+        ) from None
+    path.write_bytes(_util.dump_json(plain).encode("utf-8"))
 
 
 def _write_frame(obj: Any, path: Path) -> None:
@@ -650,7 +674,8 @@ def _column(name: Any, values: Any) -> list[Any]:
 def _write_npy(obj: Any, path: Path) -> None:
     import numpy
 
-    numpy.save(path, obj, allow_pickle=False)
+    with path.open("wb") as file:  # an open file: given a name, numpy appends ".npy" unless it ends in just that
+        numpy.save(file, obj, allow_pickle=False)
 
 
 def _write_npz(obj: Any, path: Path) -> None:
@@ -661,7 +686,8 @@ def _write_npz(obj: Any, path: Path) -> None:
     unusable += [key for key, array in arrays.items() if array.dtype.hasobject]  # would be pickled
     if unusable:
         raise ValueError(f"these cannot be stored in an .npz file under their names or as they are: {unusable}")
-    numpy.savez_compressed(path, **arrays)
+    with path.open("wb") as file:  # an open file, for the same reason as in `_write_npy`
+        numpy.savez_compressed(file, **arrays)
 
 
 def _write_figure(obj: Any, path: Path) -> None:

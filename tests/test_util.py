@@ -94,8 +94,11 @@ def test_new_id_uses_the_wall_clock_of_the_moment_it_is_given() -> None:
     assert u.new_id(datetime(2027, 1, 2, 3, 4, 5)).startswith("20270102-030405-")
 
 
-def test_new_ids_within_one_second_practically_never_repeat() -> None:
-    ids = [u.new_id(MOMENT) for _ in range(2000)]
+def test_new_ids_within_one_second_practically_never_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = []
+    for step in range(2000):  # as 2000 computers would make them: each at its own moment of the same second
+        monkeypatch.setattr(u, "_last_id", "")
+        ids.append(u.new_id(MOMENT + timedelta(microseconds=step * 499)))
     # 32**4 suffixes: about two equal pairs are expected among 2000 draws, twenty would mean a broken generator.
     assert len(set(ids)) > 1980
     assert {character for entry_id in ids for character in entry_id[16:]} == set(ALPHABET)
@@ -106,6 +109,36 @@ def test_ids_sort_by_time() -> None:
     ids = [u.new_id(MOMENT + timedelta(seconds=step)) for step in range(1000)]
     assert ids == sorted(ids)
     assert len(set(ids)) == len(ids)
+
+
+def test_the_first_suffix_character_counts_32nds_of_the_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    for microsecond, character in ((0, "0"), (31_249, "0"), (31_250, "1"), (500_000, "g"), (968_750, "z"), (999_999, "z")):
+        monkeypatch.setattr(u, "_last_id", "")
+        assert u.new_id(MOMENT.replace(microsecond=microsecond))[16] == character
+    monkeypatch.setattr(u, "_last_id", "")
+    ids = [u.new_id(MOMENT + timedelta(milliseconds=40 * step)) for step in range(100)]  # 40 ms apart, over 4 seconds
+    assert ids == sorted(ids) and len(set(ids)) == 100
+
+
+def test_ids_one_process_makes_within_a_second_ascend(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(u, "_last_id", "")
+    ids = [u.new_id(MOMENT) for _ in range(32)]  # the same moment every time, as for a backdated batch
+    assert ids == sorted(ids)
+    assert [entry_id[16] for entry_id in ids] == list(ALPHABET)  # so they differ right after the time
+    assert all(u.ID_PATTERN.fullmatch(entry_id) for entry_id in ids)
+
+    monkeypatch.setattr(u, "_last_id", "")
+    burst = [u.new_id(MOMENT) for _ in range(5)]  # uses the characters 0 to 4 ...
+    after = [u.new_id(MOMENT.replace(microsecond=100_000)) for _ in range(3)]  # ... and 100 ms would be character 3
+    assert [entry_id[16] for entry_id in burst + after] == list("01234567")
+    assert u.new_id(MOMENT.replace(microsecond=900_000))[16] == "w"  # the clock is ahead again: its own character
+
+
+def test_a_second_that_runs_out_of_characters_still_gets_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(u, "_last_id", "20261216-215806-zzzz")
+    more = [u.new_id(MOMENT) for _ in range(50)]  # in no particular order from here on: the order is given up, not the ids
+    assert all(u.ID_PATTERN.fullmatch(entry_id) and entry_id[16] == "z" for entry_id in more)
+    assert u.new_id(MOMENT + timedelta(seconds=1))[:17] == "20261216-215807-0"  # the next second starts afresh
 
 
 @pytest.mark.parametrize(
@@ -1218,3 +1251,28 @@ def test_an_object_that_cannot_describe_itself_is_named_by_its_type() -> None:
             raise RuntimeError("no words")
 
     assert u.to_jsonable({"device": Mute()}) == {"device": "<Mute>"}
+
+
+# --- paths as people are shown them --------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only on Windows is a backslash a separator")
+@pytest.mark.parametrize(
+    ("path", "text"),
+    [
+        (PureWindowsPath(r"D:\Data-Storage\exp-cavity_scan\2026-12"), "D:/Data-Storage/exp-cavity_scan/2026-12"),
+        (r"\\server\share\Data-Storage", "//server/share/Data-Storage"),
+        ("D:/already/fine", "D:/already/fine"),
+        ("relative\\folder", "relative/folder"),
+        ("\\\\?\\D:\\a path\\that Windows takes literally", "\\\\?\\D:\\a path\\that Windows takes literally"),
+    ],
+)
+def test_a_path_is_shown_in_the_form_every_shell_takes_back(path: Any, text: str) -> None:
+    """Git Bash removes the backslashes of a pasted path; PowerShell and the Explorer take forward slashes as well."""
+    assert u.shown(path) == text
+
+
+def test_a_shown_path_still_names_the_same_place(tmp_path: Path) -> None:
+    folder = tmp_path / "exp-cavity_scan" / "2026-12"
+    folder.mkdir(parents=True)
+    assert Path(u.shown(folder)) == folder and Path(u.shown(folder)).is_dir()
