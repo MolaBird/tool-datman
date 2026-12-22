@@ -1,0 +1,6 @@
+{
+  "name": "datman",
+  "description": "Teaches Claude to save, find and analyse research data with datman",
+  "author": { "name": "MolaBird" },
+  "repository": "https://github.com/MolaBird/tool-datman"
+}

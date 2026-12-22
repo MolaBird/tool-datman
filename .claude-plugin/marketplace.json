@@ -1,0 +1,14 @@
+{
+  "name": "tool-datman",
+  "description": "datman, the data manager of these research projects, as a Claude Code plugin",
+  "owner": {
+    "name": "MolaBird"
+  },
+  "plugins": [
+    {
+      "name": "datman",
+      "source": "./",
+      "description": "Teaches Claude to save, find and analyse research data with datman"
+    }
+  ]
+}

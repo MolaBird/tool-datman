@@ -78,6 +78,21 @@ A release is a git tag `v<version>` on the repository. To publish one: raise `__
 `src/datman/__init__.py`, add a section to `src/datman/CHANGELOG.md`, commit, then
 `git tag v<version>` and `git push origin main --tags`.
 
+### Claude Code
+
+This repository is also a Claude Code plugin. Its `datman` skill teaches Claude sessions in every
+project how to use datman and which rules protect the data, without the docs being pasted in.
+Install it once per computer, in Claude Code:
+
+```
+/plugin install datman --marketplace MolaBird/tool-datman
+```
+
+Then let it follow this repository: in `/plugin`, tab *Marketplaces*, select `tool-datman` and turn
+on auto-update. Each new session then picks up what was pushed here. The skill reads this README,
+the tutorial and the changelog from its own copy of the repository, so it never needs updating on
+its own. The skill is `skills/datman/SKILL.md`; `claude plugin validate .` checks the plugin.
+
 ## Set up a computer (once)
 
 ```

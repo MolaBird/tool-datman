@@ -10,6 +10,8 @@ What changed in each release of datman, newest first. A release is the git tag `
 - Tutorial: new section "Analysis in a project of its own": an analysis repository beside the one
   that takes the data, results that name the raw entries they came from, and a copy of the script
   kept in the entry.
+- The repository is also a Claude Code plugin: its `datman` skill teaches Claude sessions in every
+  project to use datman. README, "Claude Code", says how to install it.
 
 ## 0.2.0 (2026-12-19)
 
