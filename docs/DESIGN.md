@@ -414,7 +414,8 @@ no project). `pin_project(start=None, name=None) -> (name, file, written)` (`dat
 `project = "name"` into that file and keeps a name that is pinned already (`ConfigError` if another
 is asked for). `hint_unpinned` warns once per process and project folder when an entry is started
 under a folder name. `collect_source` returns `repo` (origin URL with credentials removed), `commit`,
-`dirty` (tracked files differ from the commit), `script` (running script or notebook, relative to
+`dirty` (the commit is not the code that ran: tracked files differ from it, or the running script
+or notebook lies in the repository but is not in the index, being new or ignored), `script` (running script or notebook, relative to
 the project folder when inside it), `python`, `datman`, `platform`; unknown values are `None`. Git
 is called without a shell, with a short timeout, and may be absent.
 

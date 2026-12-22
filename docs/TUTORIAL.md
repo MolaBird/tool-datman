@@ -29,16 +29,17 @@ lab is needed. Your ids, dates and folders will differ from the ones shown.
   - [10. A second computer](#10-a-second-computer)
   - [11. Check that nothing has changed](#11-check-that-nothing-has-changed)
   - [12. Which code, which versions](#12-which-code-which-versions)
-  - [13. Keep datman up to date](#13-keep-datman-up-to-date)
-  - [14. Habits that pay off](#14-habits-that-pay-off)
-  - [15. When something goes wrong](#15-when-something-goes-wrong)
-  - [16. Cheat sheet](#16-cheat-sheet)
+  - [13. Analysis in a project of its own](#13-analysis-in-a-project-of-its-own)
+  - [14. Keep datman up to date](#14-keep-datman-up-to-date)
+  - [15. Habits that pay off](#15-habits-that-pay-off)
+  - [16. When something goes wrong](#16-when-something-goes-wrong)
+  - [17. Cheat sheet](#17-cheat-sheet)
 
 ## 1. Set up a computer
 
 Once per computer. Open a terminal in the project that will save data: in VS Code, *Terminal → New
 Terminal*, with Git Bash or PowerShell. The Python environment of the project has to be active in
-it, which shows as `(.venv)` at the prompt (section 15 says what to do when it is not). Install
+it, which shows as `(.venv)` at the prompt (section 16 says what to do when it is not). Install
 datman into that environment:
 
 ```text
@@ -79,7 +80,7 @@ project   none found for this folder
 entries   0 on this computer
 drafts    none
 unsynced  none: everything is on the remote
-version   0.2.0
+version   0.2.1
 ```
 
 No network drive? `datman setup --local D:/Data-Storage --no-remote` keeps everything on this
@@ -135,7 +136,7 @@ print(entry)
 ```
 
 ```text
-Entry(20261214-104217-0hxq exp-cavity_scan 'ring R3-C2, TE sweep' [TE, cavity])
+Entry(20261214-104217-0gqz exp-cavity_scan 'ring R3-C2, TE sweep' [TE, cavity])
 ```
 
 What you hand over:
@@ -171,7 +172,7 @@ D:/Data-Storage/
 └── exp-cavity_scan/                                    the project
     ├── environment.jsonl                               package versions (section 12)
     └── 2026-12/                                        the month
-        └── 20261214-104217-0hxq_ring-R3-C2-TE-sweep/   the entry: its id and its name
+        └── 20261214-104217-0gqz_ring-R3-C2-TE-sweep/   the entry: its id and its name
             ├── entry.json                              the sealed record: name, metadata, checksums
             ├── preview.png                             the picture
             └── data/                                   your files, as written
@@ -184,7 +185,7 @@ file manager, and `datman show` prints all that is known about an entry:
 ```console
 $ datman show 20261214-1042
 ring R3-C2, TE sweep
-  id        20261214-104217-0hxq
+  id        20261214-104217-0gqz
   project   exp-cavity_scan
   created   2026-12-14 10:42:17-07:00
   author    Henry Yin@OFFICE-PC
@@ -192,7 +193,7 @@ ring R3-C2, TE sweep
   tags      TE, cavity
   size      33.3 kB in 1 data file
   data      complete
-  folder    D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0hxq_ring-R3-C2-TE-sweep
+  folder    D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0gqz_ring-R3-C2-TE-sweep
 
 files
   scan.csv  11.5 kB
@@ -207,7 +208,7 @@ metadata
   laser.step_pm = 1
 
 source
-  commit  902f901a59c0393a47be0846680b72b232ddc98a
+  commit  43c3b72fdac325cc0b71e0a1b0ae0799e7bcbdb2
   dirty   false
   script  measure.py
 ```
@@ -216,7 +217,7 @@ An id may be shortened to its first characters, four at least, as long as only o
 them. Besides what you handed over, datman recorded by itself:
 
 - **who and where:** your name and the computer;
-- **which code:** the repository, the commit, whether tracked files had uncommitted changes
+- **which code:** the repository, the commit, whether the code that ran differed from the commit
   (`dirty`), and the script or notebook that ran;
 - **which versions:** Python, datman and every installed package (section 12);
 - **a checksum of every file**, which is what later proves that nothing has changed (section 11).
@@ -284,10 +285,10 @@ The same from a terminal; each command answers with the entry as it is now:
 
 ```console
 $ datman note 20261214-1042 "checked against the OSA: same linewidth"
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good, paper]  33.3 kB
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good, paper]  33.3 kB
 
 $ datman untag 20261214-1042 paper
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
 ```
 
 How annotations behave:
@@ -338,7 +339,7 @@ print(entry.meta)
 ```
 
 ```text
-Entry(20261214-220531-0j8v exp-cavity_scan 'overnight drift R3-C2' [drift])
+Entry(20261214-220531-0xfh exp-cavity_scan 'overnight drift R3-C2' [drift])
 {'device': 'R3-C2', 'interval_s': 60, 'drift_pm': 9.5}
 ```
 
@@ -367,7 +368,7 @@ except RuntimeError as error:
 ```
 
 ```text
-datman: draft 20261215-112008-0zw9 kept at D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0zw9_power-sweep-R3-C2 ('datman drafts' lists unfinished drafts)
+datman: draft 20261215-112008-0jwj kept at D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0jwj_power-sweep-R3-C2 ('datman drafts' lists unfinished drafts)
 stopped: laser lost lock
 ```
 
@@ -376,8 +377,8 @@ it, and `datman drafts` lists it:
 
 ```console
 $ datman drafts
-20261215-112008-0zw9  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  (1 file, 47 B)
-    D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0zw9_power-sweep-R3-C2
+20261215-112008-0jwj  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  (1 file, 47 B)
+    D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0jwj_power-sweep-R3-C2
 `datman drafts --seal ID` keeps one as an entry, `--discard ID` deletes it
 ```
 
@@ -385,14 +386,14 @@ Keep it as an entry, or throw it away with `--discard` (which asks first):
 
 ```console
 $ datman drafts --seal 20261215-1120
-20261215-112008-0zw9  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
-sealed in D:/Data-Storage/exp-cavity_scan/2026-12/20261215-112008-0zw9_power-sweep-R3-C2
+20261215-112008-0jwj  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
+sealed in D:/Data-Storage/exp-cavity_scan/2026-12/20261215-112008-0jwj_power-sweep-R3-C2
 
 $ datman note 20261215-1120 "stopped after 2 of 4 powers: laser lost lock"
-20261215-112008-0zw9  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
+20261215-112008-0jwj  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
 
 $ datman hide 20261215-1120
-hidden  20261215-112008-0zw9  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
+hidden  20261215-112008-0jwj  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
 ```
 
 `dm.drafts()` gives the same list in Python, and each draft in it has `seal()` and `discard()`:
@@ -458,10 +459,10 @@ print(table[["id", "meta.period_um", "meta.peak_efficiency", "meta.peak_um"]].to
 
 ```text
                   id  meta.period_um  meta.peak_efficiency  meta.peak_um
-20261216-151022-0xc6            0.60                0.4462         1.518
-20261216-151239-6sey            0.62                0.5062         1.536
-20261216-151450-s6r8            0.64                0.5182         1.554
-20261216-151708-0vv3            0.66                0.4822         1.572
+20261216-151022-0ga1            0.60                0.4462         1.518
+20261216-151245-khqj            0.62                0.5062         1.536
+20261216-151503-6c5q            0.64                0.5182         1.554
+20261216-151714-cdyc            0.66                0.4822         1.572
 ```
 
 Mark the best one, and pick runs by their numbers:
@@ -479,8 +480,8 @@ print(dm.find(where={"peak_efficiency": lambda value: value > 0.5}))
 
 ```text
    ID                    CREATED           PROJECT      NAME                    TAGS               SIZE
-★  20261216-151450-s6r8  2026-12-16 15:14  sim-coupler  coupler period 0.64 um  period-sweep-1  21.9 kB
-   20261216-151239-6sey  2026-12-16 15:12  sim-coupler  coupler period 0.62 um  period-sweep-1  21.7 kB
+★  20261216-151503-6c5q  2026-12-16 15:15  sim-coupler  coupler period 0.64 um  period-sweep-1  21.9 kB
+   20261216-151245-khqj  2026-12-16 15:12  sim-coupler  coupler period 0.62 um  period-sweep-1  21.7 kB
 2 entries
 ```
 
@@ -513,7 +514,7 @@ print(entry.id, entry.files)
 ```
 
 ```text
-20250314-103000-04n2 ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
+20250314-103000-0gck ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
 ```
 
 - `files=` takes one path, a list of paths, or `{"new_name.csv": path}` to rename on the way in. The
@@ -530,9 +531,9 @@ in, starred ones first, then the newest:
 ```console
 $ datman ls
    ID                    CREATED           PROJECT          NAME                   TAGS                     SIZE
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep   TE, cavity, good      33.3 kB
-   20261214-220531-0j8v  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2  drift                 42.8 kB
-   20250314-103000-04n2  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep   TE, cavity, imported   4.7 kB
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep   TE, cavity, good      33.3 kB
+   20261214-220531-0xfh  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2  drift                 42.8 kB
+   20250314-103000-0gck  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep   TE, cavity, imported   4.7 kB
 ```
 
 The filters, which can be combined:
@@ -555,7 +556,7 @@ entry when nothing matches exactly:
 $ datman ls lorentizan r3c2
 no entry holds 'lorentizan r3c2' exactly: these come close
    ID                    CREATED           PROJECT          NAME                  TAGS                 SIZE
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  TE, cavity, good  33.3 kB
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  TE, cavity, good  33.3 kB
 ```
 
 `-z` lists such close matches along with the exact ones. Numbers are always taken as typed: `1550`
@@ -579,8 +580,8 @@ print(found)
 
 ```text
    ID                    CREATED           PROJECT          NAME                  TAGS                     SIZE
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  TE, cavity, good      33.3 kB
-   20250314-103000-04n2  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep  TE, cavity, imported   4.7 kB
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  TE, cavity, good      33.3 kB
+   20250314-103000-0gck  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep  TE, cavity, imported   4.7 kB
 2 entries
 ```
 
@@ -596,8 +597,8 @@ page = found.gallery()                   # writes a page with every preview and 
 ```
 
 ```text
-20261214-104217-0hxq R3-C2 ('scan.csv',)
-20250314-103000-04n2 R1-C4 ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
+20261214-104217-0gqz R3-C2 ('scan.csv',)
+20250314-103000-0gck R1-C4 ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
 ```
 
 `datman gallery`, with the filters of `datman ls`, does the same from a terminal. The gallery is the
@@ -618,14 +619,14 @@ datman is set up on this computer
   author  Henry Yin
 
 LAB-PC$ datman sync
-pull     20261215-112008-0zw9
-pull     20261214-220531-0j8v
-pull     20261214-104217-0hxq
-pull     20250314-103000-04n2
-pull     20261216-151708-0vv3
-pull     20261216-151450-s6r8
-pull     20261216-151239-6sey
-pull     20261216-151022-0xc6
+pull     20261215-112008-0jwj
+pull     20261214-220531-0xfh
+pull     20261214-104217-0gqz
+pull     20250314-103000-0gck
+pull     20261216-151714-cdyc
+pull     20261216-151503-6c5q
+pull     20261216-151245-khqj
+pull     20261216-151022-0ga1
 sync: pulled 8
 ```
 
@@ -636,13 +637,13 @@ space there:
 ```console
 LAB-PC$ datman ls -A
    ID                    CREATED           PROJECT          NAME                    TAGS                     SIZE
-★  20261216-151450-s6r8  2026-12-16 15:14  sim-coupler      coupler period 0.64 um  period-sweep-1        21.9 kB  stub
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep    TE, cavity, good      33.3 kB  stub
-   20261216-151708-0vv3  2026-12-16 15:17  sim-coupler      coupler period 0.66 um  period-sweep-1        21.1 kB  stub
-   20261216-151239-6sey  2026-12-16 15:12  sim-coupler      coupler period 0.62 um  period-sweep-1        21.7 kB  stub
-   20261216-151022-0xc6  2026-12-16 15:10  sim-coupler      coupler period 0.60 um  period-sweep-1        19.8 kB  stub
-   20261214-220531-0j8v  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2   drift                 42.8 kB  stub
-   20250314-103000-04n2  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep    TE, cavity, imported   4.7 kB  stub
+★  20261216-151503-6c5q  2026-12-16 15:15  sim-coupler      coupler period 0.64 um  period-sweep-1        21.9 kB  stub
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep    TE, cavity, good      33.3 kB  stub
+   20261216-151714-cdyc  2026-12-16 15:17  sim-coupler      coupler period 0.66 um  period-sweep-1        21.1 kB  stub
+   20261216-151245-khqj  2026-12-16 15:12  sim-coupler      coupler period 0.62 um  period-sweep-1        21.7 kB  stub
+   20261216-151022-0ga1  2026-12-16 15:10  sim-coupler      coupler period 0.60 um  period-sweep-1        19.8 kB  stub
+   20261214-220531-0xfh  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2   drift                 42.8 kB  stub
+   20250314-103000-0gck  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep    TE, cavity, imported   4.7 kB  stub
 ```
 
 Reading works all the same, since `entry.read` and `entry.path` reach for the file on the network
@@ -664,8 +665,8 @@ False (401, 2)
 
 ```console
 LAB-PC$ datman fetch 20261214-1042
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
-the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0hxq_ring-R3-C2-TE-sweep
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
+the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0gqz_ring-R3-C2-TE-sweep
 ```
 
 Annotations travel as well. A note written in the lab goes to the copy on the network drive at once,
@@ -673,10 +674,10 @@ and reaches the office with the next `datman sync` there:
 
 ```console
 LAB-PC$ datman note 20261214-1042 "seen from the lab: same dip after re-cleaving the fiber"
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
 
 $ datman sync
-merge    20261214-104217-0hxq
+merge    20261214-104217-0gqz
 sync: merged 1
 ```
 
@@ -718,10 +719,10 @@ entries   9 on this computer
           4  sim-coupler
 drafts    none
 unsynced  1 not on the remote yet: `datman sync`
-version   0.2.0
+version   0.2.1
 
 $ datman sync
-push     20261218-194136-044d
+push     20261218-194136-0cs4
 sync: pushed 1
 ```
 
@@ -741,7 +742,7 @@ altered by hand, in the entry of section 3:
 
 ```console
 $ datman verify
-20261214-104217-0hxq
+20261214-104217-0gqz
   data/scan.csv: content does not match its checksum
 problems in 1 entry
 ```
@@ -754,8 +755,8 @@ $ datman verify --remote
 no problems found
 
 $ datman fetch 20261214-1042
-★  20261214-104217-0hxq  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
-the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0hxq_ring-R3-C2-TE-sweep
+★  20261214-104217-0gqz  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
+the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0gqz_ring-R3-C2-TE-sweep
 
 $ datman verify
 no problems found
@@ -774,12 +775,13 @@ print(environment["python"], environment["packages"]["numpy"], len(environment["
 ```
 
 ```text
-902f901a59c0393a47be0846680b72b232ddc98a False measure.py
+43c3b72fdac325cc0b71e0a1b0ae0799e7bcbdb2 False measure.py
 3.12.10 2.5.5 19 packages
 ```
 
-`dirty` says that tracked files differed from the commit. datman does not store the difference: a
-parameter that only exists as an uncommitted edit is lost, so pass the parameters of a run to `meta`.
+`dirty` says that the commit is not the code that ran: tracked files had changes, or the script or
+notebook itself was not committed yet. datman does not store the difference: a parameter that only
+exists as an uncommitted edit is lost, so pass the parameters of a run to `meta`.
 
 The package versions are kept once per project, in `environment.jsonl` next to the month folders,
 and not in every entry. The file gets one line when you first save, and another only when a version
@@ -792,20 +794,121 @@ has changed since, for example after `pip install -U numpy`, with what changed:
 
 Each entry points at its line, which is how `entry.environment` finds the versions it was made with.
 
-## 13. Keep datman up to date
+## 13. Analysis in a project of its own
+
+Keep the analysis out of the project that takes the data. The measurement code then stays small and
+stable, and half-finished analysis code does not make every new measurement `dirty`. One analysis
+repository per line of experiments is enough, with one folder per question:
+
+```text
+ana-cavity_scan/
+├── studies/
+│   ├── 2026-12-19_R3-C2_linewidth/     one question, one folder: a script or a notebook
+│   └── ...
+├── lib/                                 functions that a second study needed as well
+└── datman.toml
+```
+
+A study may be messy, but once it has saved a result it is not rewritten: to try another method,
+copy it into a new folder. The raw data stays where it is, since an analysis reads the entries of any
+project.
+
+```console
+$ cd ~/CodeSpace/ana-cavity_scan
+$ datman init
+this project is 'ana-cavity_scan' from now on, whatever its folder is called
+  wrote C:/Users/henry/CodeSpace/ana-cavity_scan/datman.toml: commit it, so that every computer uses the same name
+```
+
+Put this into `studies/2026-12-19_R3-C2_linewidth/fit.py`:
+
+```python
+from pathlib import Path
+
+import numpy as np
+import matplotlib.pyplot as plt
+import datman as dm
+
+raw = dm.find(project="exp-cavity_scan", tags="good")[0]    # the scan to analyse
+scan = raw.read("scan.csv")
+x, depth = scan["wavelength_nm"].to_numpy(), 1 - scan["transmission"].to_numpy()
+
+# A Lorentzian dip is a parabola in 1/depth: fit it on the points below half depth.
+x0 = x[depth.argmax()]
+window = depth > depth.max() / 2
+a, b, c = np.polyfit(x[window] - x0, 1 / depth[window], 2)
+center = x0 - b / (2 * a)
+width_pm = 2e3 * np.sqrt(c / a - (b / (2 * a)) ** 2)        # full width at half depth
+
+figure, axis = plt.subplots(figsize=(5, 3))
+axis.plot(x, 1 - depth, ".", markersize=3)
+axis.plot(x, 1 - 1 / np.polyval([a, b, c], x - x0))
+axis.set(xlabel="wavelength (nm)", ylabel="transmission")
+
+result = dm.save(
+    "R3-C2 TE linewidth, Lorentz fit",
+    {"fit.json": {"center_nm": center, "width_pm": width_pm, "points": int(window.sum())}},
+    files={"code/fit.py": Path(__file__)},                    # this script, as it is now
+    meta={"source": [raw.id], "method": "lorentz, parabola in 1/depth", "width_pm": round(width_pm, 1)},
+    tags="linewidth",
+    preview=figure,
+)
+raw.note(f"Lorentz fit: {width_pm:.1f} pm, entry {result.id} of ana-cavity_scan")
+
+print(result)
+print(result.files)
+print(result.source["script"], "| dirty:", result.source["dirty"])
+```
+
+```text
+Entry(20261219-104828-060z ana-cavity_scan 'R3-C2 TE linewidth, Lorentz fit' [linewidth])
+('code/fit.py', 'fit.json')
+studies/2026-12-19_R3-C2_linewidth/fit.py | dirty: True
+```
+
+Three habits are at work here, none of which datman insists on:
+
+- **`meta={"source": [...]}` names the entries the result came from.** Any key would do, but one key
+  used in every study makes the question below a one-liner. An id finds an entry in any project, so
+  `dm.get("20261214-1042")` works here as well as `find`.
+- **`files={"code/fit.py": Path(__file__)}` keeps a copy of the script in the entry.** This is
+  recommended for analysis results. The method lives in the code (the window, the model, which points
+  were dropped), and a study is often saved before it is committed. That is why `dirty` is true
+  above: `fit.py` is in no commit yet, so only the copy can tell what ran. In a notebook there is no
+  `__file__`: give the path of the notebook, and save the notebook first, since datman copies the
+  file as it is on disk. Copy only the study, not `lib/`: the commit covers shared code. Raw
+  measurements need no copy, because their code is committed and the commit names it.
+- **`raw.note(...)` leaves a pointer on the raw entry,** so the result can be found from either
+  side.
+
+Which results came from a scan:
+
+```python
+for found in dm.find(project="ana-cavity_scan", where=lambda e: raw.id in e.meta.get("source", [])):
+    print(found.id, found.name, found.meta["width_pm"], "pm")
+```
+
+```text
+20261219-104828-060z R3-C2 TE linewidth, Lorentz fit 12.4 pm
+```
+
+When a better method replaces this one, save its results as new entries and hide the old ones
+(section 5); star the one that goes into a paper.
+
+## 14. Keep datman up to date
 
 At most once a day, and in the background, datman looks whether a newer release exists. When there
 is one, scripts, notebooks and `datman` commands say so in one line:
 
 ```text
-datman 0.3.0 is available (this is 0.2.0). Update: `datman update`. What changed: `datman changelog`.
+datman 0.3.0 is available (this is 0.2.1). Update: `datman update`. What changed: `datman changelog`.
 ```
 
 `datman update` shows what changed and installs that release; nothing is ever installed on its own.
 `datman changelog` shows the log of all releases. To switch the look off, put
 `check_updates = false` into `config.toml`.
 
-## 14. Habits that pay off
+## 15. Habits that pay off
 
 - **One run, one entry.** Save when the data exists, not at the end of the day. Entries cost nothing,
   and a failed one can be hidden.
@@ -819,9 +922,10 @@ datman 0.3.0 is available (this is 0.2.0). Update: `datman update`. What changed
 - **Star what matters, hide what failed.** Nothing has to be deleted for the listings to stay clean.
 - **Commit before a run that counts.** The entry then names the exact code, with `dirty` false.
 - **Keep raw data raw.** Save what the instrument gave. What the analysis adds goes into a note, or
-  into an entry of its own that names the first one in `meta`.
+  into an entry of its own that names the first one in `meta`, saved from an analysis project
+  together with its script (section 13).
 
-## 15. When something goes wrong
+## 16. When something goes wrong
 
 | What you see | What it means, and what to do |
 | --- | --- |
@@ -844,7 +948,7 @@ datman 0.3.0 is available (this is 0.2.0). Update: `datman update`. What changed
 `datman status` is the first thing to look at: it shows the folders, whether they can be reached, the
 project of the current folder, unfinished drafts and what is waiting for the network drive.
 
-## 16. Cheat sheet
+## 17. Cheat sheet
 
 | To | Python | Terminal |
 | --- | --- | --- |

@@ -729,3 +729,59 @@ def test_a_configured_folder_must_be_a_full_path(tmp_path: Path, monkeypatch: py
     monkeypatch.setenv("DATMAN_LOCAL", text)
     with pytest.raises(ConfigError, match="DATMAN_LOCAL"):
         load_config(tmp_path / "absent.toml")
+
+
+# --- dirty: does the commit hold the code that ran? -------------------------------------------
+
+
+def running(monkeypatch: pytest.MonkeyPatch, path: Path) -> None:
+    """Pretend that this script is the one that runs."""
+    monkeypatch.delitem(sys.modules, "IPython", raising=False)
+    monkeypatch.setattr(sys.modules["__main__"], "__file__", str(path), raising=False)
+
+
+def test_a_script_that_is_not_committed_yet_makes_the_source_dirty(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new study saves a result before anybody commits it: the commit alone cannot say what ran."""
+    study = repository / "studies" / "2026-12-21_R3-C2_linewidth" / "fit [v2].py"  # brackets: no pattern for git
+    study.parent.mkdir(parents=True)
+    study.write_text("print('fit')\n", encoding="utf-8")
+    running(monkeypatch, study)
+    assert collect_source(repository)["dirty"] is True
+    assert collect_source(study.parent)["script"] == "studies/2026-12-21_R3-C2_linewidth/fit [v2].py"
+
+    git(repository, "add", "--all")
+    git(repository, "commit", "--quiet", "-m", "the study")
+    assert collect_source(repository)["dirty"] is False
+
+    study.write_text("print('fit, another window')\n", encoding="utf-8")
+    assert collect_source(repository)["dirty"] is True
+
+
+def test_a_script_that_git_ignores_makes_the_source_dirty(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repository / ".gitignore").write_text("scratch/\n", encoding="utf-8")
+    git(repository, "add", ".gitignore")
+    git(repository, "commit", "--quiet", "-m", "ignore scratch")
+    (repository / "scratch").mkdir()
+    (repository / "scratch" / "try.py").write_text("print('try')\n", encoding="utf-8")
+    running(monkeypatch, repository / "scratch" / "try.py")
+    assert collect_source(repository)["dirty"] is True
+
+
+def test_the_committed_script_and_stray_files_leave_the_source_clean(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    running(monkeypatch, repository / "scan.py")
+    (repository / "notes-untracked.txt").write_text("scratch\n", encoding="utf-8")
+    assert collect_source(repository / "analysis")["dirty"] is False
+
+
+def test_a_script_outside_the_repository_says_nothing_about_it(repository: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A tool run from elsewhere is not the repository's code: the commit is still that of the folder."""
+    tool = tmp_path / "tools" / "batch.py"
+    tool.parent.mkdir()
+    tool.write_text("print('batch')\n", encoding="utf-8")
+    running(monkeypatch, tool)
+    assert collect_source(repository)["dirty"] is False
+
+
+def test_code_typed_into_a_console_says_nothing_about_it(repository: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    running(monkeypatch, repository / "<stdin>")
+    assert collect_source(repository)["dirty"] is False

@@ -2,6 +2,15 @@
 
 What changed in each release of datman, newest first. A release is the git tag `v<version>`.
 
+## 0.2.1 (2026-12-21)
+
+- `dirty` is now also true when the script or notebook that saved an entry is not in the commit:
+  new, or ignored by git. The commit alone could not reproduce such an entry. Before, only changes
+  to tracked files counted.
+- Tutorial: new section "Analysis in a project of its own": an analysis repository beside the one
+  that takes the data, results that name the raw entries they came from, and a copy of the script
+  kept in the entry.
+
 ## 0.2.0 (2026-12-19)
 
 - datman looks for a newer release at most once a day, in the background, and says so in one line

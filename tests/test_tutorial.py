@@ -158,7 +158,7 @@ def test_the_examples_of_the_tutorial_run_in_order(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr(cli, "_interactive", lambda: False)
 
     # The two projects of the tutorial, and the old files that section 8 brings in.
-    for project in ("exp-cavity_scan", "sim-coupler"):
+    for project in ("exp-cavity_scan", "sim-coupler", "ana-cavity_scan"):
         (tmp_path / "CodeSpace" / project / ".git").mkdir(parents=True)
     old = tmp_path / "CodeSpace" / "exp-cavity_scan" / "old-data" / "2025-03-14_R1-C4"
     (old / "raw").mkdir(parents=True)
@@ -182,6 +182,9 @@ def test_the_examples_of_the_tutorial_run_in_order(tmp_path: Path, monkeypatch: 
             if words[0] == "cd":
                 assert words[1].startswith(CODE_SPACE), words
                 monkeypatch.chdir(tmp_path / "CodeSpace" / words[1].removeprefix(CODE_SPACE))
+                script = Path.cwd() / "script.py"  # the file the blocks are written into: `Path(__file__)` names it
+                script.write_text("# the examples of the tutorial\n", encoding="utf-8")
+                space["__file__"] = str(script)
             elif not any(AN_ID.match(word) for word in words):  # ids are those of the run the tutorial was written from
                 assert cli.main(words[1:]) == 0, f"`{match['command']}` failed"
     space["plt"].close("all")
@@ -191,6 +194,7 @@ def test_the_examples_of_the_tutorial_run_in_order(tmp_path: Path, monkeypatch: 
     assert sorted(names) == sorted(
         ["ring R3-C2, TE sweep", "overnight drift R3-C2", "power sweep R3-C2", "ring R1-C4, TE sweep", "ring R3-C2, TM sweep"]
         + [f"coupler period {period} um" for period in ("0.60", "0.62", "0.64", "0.66")]
+        + ["R3-C2 TE linewidth, Lorentz fit"]
     )
     assert datman.find(project="*")[0].priority == 1  # what was starred comes first
     assert datman.drafts() == [] and datman.verify(project="*") == {}

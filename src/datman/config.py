@@ -264,7 +264,7 @@ def _upwards(start: Path | None) -> tuple[Path, ...]:
 
 def collect_source(start: Path | None = None) -> dict[str, Any]:
     """Provenance of the running code (repository, commit, script, versions); unknown values are None. Never raises."""
-    repo, commit, dirty = _attempt(lambda: _git_state(start)) or (None, None, None)
+    repo, commit, dirty = _attempt(lambda: _git_state(start, _attempt(_running_file))) or (None, None, None)
     return {
         "repo": repo,
         "commit": commit,
@@ -284,10 +284,12 @@ def _attempt(action: Callable[[], T]) -> T | None:
         return None
 
 
-def _git_state(start: Path | None) -> tuple[str | None, str | None, bool | None]:
+def _git_state(start: Path | None, running: Path | None = None) -> tuple[str | None, str | None, bool | None]:
     """(origin URL without credentials, commit, dirty) of the repository around `start`.
 
-    `dirty` tells whether tracked files differ from the commit. Without a `.git` above `start`, git is not even started.
+    `dirty` tells whether the commit falls short of the code that ran: tracked files differ from it, or
+    `running`, the script or notebook that runs, lies in the repository and is not in it (new or ignored).
+    Other files that git does not track leave it false. Without a `.git` above `start`, git is not even started.
     """
     folder = next((folder for folder in _upwards(start) if (folder / ".git").exists()), None)
     commit = _git(folder, "rev-parse", "HEAD") if folder is not None else None
@@ -295,7 +297,12 @@ def _git_state(start: Path | None) -> tuple[str | None, str | None, bool | None]
         return None, None, None
     url = _git(folder, "config", "--get", "remote.origin.url")
     changes = _git(folder, "status", "--porcelain", "--untracked-files=no")
-    return (_without_credentials(url) if url else None), commit, (bool(changes) if changes is not None else None)
+    dirty = bool(changes) if changes is not None else None
+    if dirty is False and running is not None and not running.name.startswith("<"):
+        inside = _attempt(lambda: running.resolve().relative_to(folder.resolve()).as_posix())
+        if inside is not None and _git(folder, "--literal-pathspecs", "ls-files", "--", inside) == "":  # git answered: not in the index
+            dirty = True
+    return (_without_credentials(url) if url else None), commit, dirty
 
 
 def _git(folder: Path, *arguments: str) -> str | None:
