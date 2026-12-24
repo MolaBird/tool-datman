@@ -271,7 +271,7 @@ whether by the page, a script, the command line or a sync.
 - **Look.** A click opens an entry where it stands: preview, notes, tags, the metadata as a tree
   whose branches fold, files, origin and history. There is a list and a grid layout. A click on a
   preview shows it large; the arrow keys step through the previews.
-- **Compare.** Drag an entry to the right edge of the window and it joins the comparison there:
+- **Compare.** Drag an entry sideways to the right edge of the window and it joins the comparison there:
   the previews side by side and one line per metadata value, the differing ones marked.
   "differences only" leaves out the rest, "Wide" gives it the window. It stays while you browse
   on, and after a reload.
@@ -279,10 +279,11 @@ whether by the page, a script, the command line or a sync.
   preview as an image, or the name. A click on a metadata value copies it.
 - **Change.** Star, hide, rename, tag, and add, edit or remove notes. A right click on an entry
   opens its menu. Every change offers "Undo" (also Ctrl+Z) and goes to the journal like any other.
-- **Many at once.** Hold the mouse on an entry to select it, and move on over others while holding
-  to select them too; or tick them (Shift+click takes a range, "select all" every entry that
-  matches). The bar that appears stars, hides, tags, untags or annotates all of them; tagging a
-  selection is how entries are grouped. Dragging a selected entry takes the selection along.
+- **Many at once.** Drag up or down over entries, or start in the empty space beside them, and
+  what the drag passes is selected; or tick entries (Shift+click takes a range, "select all" every
+  entry that matches). The bar that appears stars, hides, tags, untags or annotates all of them;
+  tagging a selection is how entries are grouped. Dragging a selected entry sideways takes the
+  selection along to the comparison.
 - **Keys.** `/` search, `j` `k` next and previous, Enter open, `x` select, `s` star, `p` compare,
   `c` copy the ID, Esc.
 

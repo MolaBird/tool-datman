@@ -137,7 +137,7 @@ print(entry)
 ```
 
 ```text
-Entry(20261214-104217-07rj exp-cavity_scan 'ring R3-C2, TE sweep' [TE, cavity])
+Entry(20261214-104217-0k9w exp-cavity_scan 'ring R3-C2, TE sweep' [TE, cavity])
 ```
 
 What you hand over:
@@ -173,7 +173,7 @@ D:/Data-Storage/
 └── exp-cavity_scan/                                    the project
     ├── environment.jsonl                               package versions (section 12)
     └── 2026-12/                                        the month
-        └── 20261214-104217-07rj_ring-R3-C2-TE-sweep/   the entry: its id and its name
+        └── 20261214-104217-0k9w_ring-R3-C2-TE-sweep/   the entry: its id and its name
             ├── entry.json                              the sealed record: name, metadata, checksums
             ├── preview.png                             the picture
             └── data/                                   your files, as written
@@ -186,7 +186,7 @@ file manager, and `datman show` prints all that is known about an entry:
 ```console
 $ datman show 20261214-1042
 ring R3-C2, TE sweep
-  id        20261214-104217-07rj
+  id        20261214-104217-0k9w
   project   exp-cavity_scan
   created   2026-12-14 10:42:17-07:00
   author    Henry Yin@OFFICE-PC
@@ -194,7 +194,7 @@ ring R3-C2, TE sweep
   tags      TE, cavity
   size      33.3 kB in 1 data file
   data      complete
-  folder    D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-07rj_ring-R3-C2-TE-sweep
+  folder    D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0k9w_ring-R3-C2-TE-sweep
 
 files
   scan.csv  11.5 kB
@@ -209,7 +209,7 @@ metadata
   laser.step_pm = 1
 
 source
-  commit  601bc4214e068610db8908f11c9d07151410e236
+  commit  7bc5b82248bde93932f3d246d5d9bfeecb1e1ab1
   dirty   false
   script  measure.py
 ```
@@ -286,10 +286,10 @@ The same from a terminal; each command answers with the entry as it is now:
 
 ```console
 $ datman note 20261214-1042 "checked against the OSA: same linewidth"
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good, paper]  33.3 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good, paper]  33.3 kB
 
 $ datman untag 20261214-1042 paper
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
 ```
 
 Notes, tags and the name stay yours to change. A note can be reworded or taken away, and an entry
@@ -297,10 +297,10 @@ can get a better name:
 
 ```console
 $ datman note 20261214-1042 --edit 3 "checked against the OSA: same linewidth, within 2 pm"
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE sweep  [TE, cavity, good]  33.3 kB
 
 $ datman rename 20261214-1042 "ring R3-C2, TE, 2 nm span"
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
 ```
 
 `--edit 3` rewords the third note, as `datman show` numbers them, and `--remove 3` takes it away.
@@ -380,7 +380,7 @@ print(entry.meta)
 ```
 
 ```text
-Entry(20261214-220531-0ahh exp-cavity_scan 'overnight drift R3-C2' [drift])
+Entry(20261214-220531-0j8d exp-cavity_scan 'overnight drift R3-C2' [drift])
 {'device': 'R3-C2', 'interval_s': 60, 'drift_pm': 9.5}
 ```
 
@@ -409,7 +409,7 @@ except RuntimeError as error:
 ```
 
 ```text
-datman: draft 20261215-112008-0923 kept at D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0923_power-sweep-R3-C2 ('datman drafts' lists unfinished drafts)
+datman: draft 20261215-112008-0rp1 kept at D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0rp1_power-sweep-R3-C2 ('datman drafts' lists unfinished drafts)
 stopped: laser lost lock
 ```
 
@@ -418,8 +418,8 @@ it, and `datman drafts` lists it:
 
 ```console
 $ datman drafts
-20261215-112008-0923  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  (1 file, 47 B)
-    D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0923_power-sweep-R3-C2
+20261215-112008-0rp1  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  (1 file, 47 B)
+    D:/Data-Storage/.datman/drafts/exp-cavity_scan/20261215-112008-0rp1_power-sweep-R3-C2
 `datman drafts --seal ID` keeps one as an entry, `--discard ID` deletes it
 ```
 
@@ -427,14 +427,14 @@ Keep it as an entry, or throw it away with `--discard` (which asks first):
 
 ```console
 $ datman drafts --seal 20261215-1120
-20261215-112008-0923  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
-sealed in D:/Data-Storage/exp-cavity_scan/2026-12/20261215-112008-0923_power-sweep-R3-C2
+20261215-112008-0rp1  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
+sealed in D:/Data-Storage/exp-cavity_scan/2026-12/20261215-112008-0rp1_power-sweep-R3-C2
 
 $ datman note 20261215-1120 "stopped after 2 of 4 powers: laser lost lock"
-20261215-112008-0923  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
+20261215-112008-0rp1  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
 
 $ datman hide 20261215-1120
-hidden  20261215-112008-0923  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
+hidden  20261215-112008-0rp1  2026-12-15 11:20  exp-cavity_scan  power sweep R3-C2  [power]  47 B
 ```
 
 `dm.drafts()` gives the same list in Python, and each draft in it has `seal()` and `discard()`:
@@ -500,10 +500,10 @@ print(table[["id", "meta.period_um", "meta.peak_efficiency", "meta.peak_um"]].to
 
 ```text
                   id  meta.period_um  meta.peak_efficiency  meta.peak_um
-20261216-151028-0yr9            0.60                0.4462         1.518
-20261216-151342-0a3t            0.62                0.5062         1.536
-20261216-151714-cynk            0.64                0.5182         1.554
-20261216-152009-6hek            0.66                0.4822         1.572
+20261216-151022-0gm4            0.60                0.4462         1.518
+20261216-151226-sya8            0.62                0.5062         1.536
+20261216-151438-04af            0.64                0.5182         1.554
+20261216-151643-66m1            0.66                0.4822         1.572
 ```
 
 Mark the best one, and pick runs by their numbers:
@@ -521,8 +521,8 @@ print(dm.find(where={"peak_efficiency": lambda value: value > 0.5}))
 
 ```text
    ID                    CREATED           PROJECT      NAME                    TAGS               SIZE
-★  20261216-151714-cynk  2026-12-16 15:17  sim-coupler  coupler period 0.64 um  period-sweep-1  21.9 kB
-   20261216-151342-0a3t  2026-12-16 15:13  sim-coupler  coupler period 0.62 um  period-sweep-1  21.7 kB
+★  20261216-151438-04af  2026-12-16 15:14  sim-coupler  coupler period 0.64 um  period-sweep-1  21.9 kB
+   20261216-151226-sya8  2026-12-16 15:12  sim-coupler  coupler period 0.62 um  period-sweep-1  21.7 kB
 2 entries
 ```
 
@@ -535,8 +535,8 @@ print(dm.find(tags="candidate"))
 
 ```text
    ID                    CREATED           PROJECT      NAME                    TAGS                          SIZE
-★  20261216-151714-cynk  2026-12-16 15:17  sim-coupler  coupler period 0.64 um  candidate, period-sweep-1  21.9 kB
-   20261216-151342-0a3t  2026-12-16 15:13  sim-coupler  coupler period 0.62 um  candidate, period-sweep-1  21.7 kB
+★  20261216-151438-04af  2026-12-16 15:14  sim-coupler  coupler period 0.64 um  candidate, period-sweep-1  21.9 kB
+   20261216-151226-sya8  2026-12-16 15:12  sim-coupler  coupler period 0.62 um  candidate, period-sweep-1  21.7 kB
 2 entries
 ```
 
@@ -577,7 +577,7 @@ print(entry.id, entry.files)
 ```
 
 ```text
-20250314-103000-0vz4 ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
+20250314-103000-00rf ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
 ```
 
 - `files=` takes one path, a list of paths, or `{"new_name.csv": path}` to rename on the way in. The
@@ -594,9 +594,9 @@ in, starred ones first, then the newest:
 ```console
 $ datman ls
    ID                    CREATED           PROJECT          NAME                       TAGS                     SIZE
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  TE, cavity, good      33.3 kB
-   20261214-220531-0ahh  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2      drift                 42.8 kB
-   20250314-103000-0vz4  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep       TE, cavity, imported   4.7 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  TE, cavity, good      33.3 kB
+   20261214-220531-0j8d  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2      drift                 42.8 kB
+   20250314-103000-00rf  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep       TE, cavity, imported   4.7 kB
 ```
 
 The filters, which can be combined:
@@ -619,7 +619,7 @@ entry when nothing matches exactly:
 $ datman ls lorentizan r3c2
 no entry holds 'lorentizan r3c2' exactly: these come close
    ID                    CREATED           PROJECT          NAME                       TAGS                 SIZE
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  TE, cavity, good  33.3 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  TE, cavity, good  33.3 kB
 ```
 
 `-z` lists such close matches along with the exact ones. Numbers are always taken as typed: `1550`
@@ -643,8 +643,8 @@ print(found)
 
 ```text
    ID                    CREATED           PROJECT          NAME                       TAGS                     SIZE
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  TE, cavity, good      33.3 kB
-   20250314-103000-0vz4  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep       TE, cavity, imported   4.7 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  TE, cavity, good      33.3 kB
+   20250314-103000-00rf  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep       TE, cavity, imported   4.7 kB
 2 entries
 ```
 
@@ -660,8 +660,8 @@ page = found.gallery()                   # writes a page with every preview and 
 ```
 
 ```text
-20261214-104217-07rj R3-C2 ('scan.csv',)
-20250314-103000-0vz4 R1-C4 ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
+20261214-104217-0k9w R3-C2 ('scan.csv',)
+20250314-103000-00rf R1-C4 ('raw/osa_trace_001.dat', 'raw/osa_trace_002.dat', 'scan_te.csv')
 ```
 
 `datman gallery`, with the filters of `datman ls`, does the same from a terminal. The page is a
@@ -703,7 +703,7 @@ changes. A click on the preview shows it large, and the arrow keys walk through 
 list. "Grid" at the top shows the list as pictures.
 
 **Compare.** Take the period sweep of section 7. Pick the project `sim-coupler` and the tag
-`period-sweep-1`, then drag each of the four runs to the right edge of the window. They stand side
+`period-sweep-1`, then drag each of the four runs sideways to the right edge of the window. They stand side
 by side there: four spectra, and under them one line per metadata value, the differing ones marked. With
 "differences only", `period_um`, `peak_efficiency` and `peak_um` stay, and `fill`, the same in all
 four, goes. The comparison stays while you go on browsing, so runs of different searches can be put
@@ -715,11 +715,11 @@ next to each other.
 this computer, its folder on the remote, or the preview as an image for a slide or a message.
 
 **Change.** In an open entry, a star, a tag, a note or a new name is one click or one line, and a
-right click on an entry opens its menu. To change many entries, select them: hold the mouse on one
-and move on over the others, or tick them (Shift+click takes everything in between, "select all"
-every entry that passes the filters). The bar that appears stars or hides them, adds or removes a
-tag, or writes one note on all of them. That is also how entries are grouped: select them and give
-them a tag. Dragging a selected entry to the right compares the whole selection. Every change
+right click on an entry opens its menu. To change many entries, select them: drag up or down over
+them, or tick them (Shift+click takes everything in between, "select all" every entry that passes
+the filters). The bar that appears stars or hides them, adds or removes a tag, or writes one note
+on all of them. That is also how entries are grouped: select them and give them a tag. Dragging a
+selected entry sideways to the right compares the whole selection. Every change
 offers "Undo" for a few seconds, and Ctrl+Z takes the last one back. What the page changes is what
 `entry.tag` and `entry.note` change: one line in the journal, on both copies.
 
@@ -742,14 +742,14 @@ datman is set up on this computer
   author  Henry Yin
 
 LAB-PC$ datman sync
-pull     20261215-112008-0923
-pull     20261214-220531-0ahh
-pull     20261214-104217-07rj
-pull     20250314-103000-0vz4
-pull     20261216-152009-6hek
-pull     20261216-151714-cynk
-pull     20261216-151342-0a3t
-pull     20261216-151028-0yr9
+pull     20261215-112008-0rp1
+pull     20261214-220531-0j8d
+pull     20261214-104217-0k9w
+pull     20250314-103000-00rf
+pull     20261216-151643-66m1
+pull     20261216-151438-04af
+pull     20261216-151226-sya8
+pull     20261216-151022-0gm4
 sync: pulled 8
 ```
 
@@ -760,13 +760,13 @@ space there:
 ```console
 LAB-PC$ datman ls -A
    ID                    CREATED           PROJECT          NAME                   TAGS                      SIZE
-★  20261216-151714-cynk  2026-12-16 15:17  sim-coupler      coupler period 0.64 …  candidate, period-sw…  21.9 kB  stub
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm…  TE, cavity, good       33.3 kB  stub
-   20261216-152009-6hek  2026-12-16 15:20  sim-coupler      coupler period 0.66 …  period-sweep-1         21.1 kB  stub
-   20261216-151342-0a3t  2026-12-16 15:13  sim-coupler      coupler period 0.62 …  candidate, period-sw…  21.7 kB  stub
-   20261216-151028-0yr9  2026-12-16 15:10  sim-coupler      coupler period 0.60 …  period-sweep-1         19.8 kB  stub
-   20261214-220531-0ahh  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2  drift                  42.8 kB  stub
-   20250314-103000-0vz4  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep   TE, cavity, imported    4.7 kB  stub
+★  20261216-151438-04af  2026-12-16 15:14  sim-coupler      coupler period 0.64 …  candidate, period-sw…  21.9 kB  stub
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm…  TE, cavity, good       33.3 kB  stub
+   20261216-151643-66m1  2026-12-16 15:16  sim-coupler      coupler period 0.66 …  period-sweep-1         21.1 kB  stub
+   20261216-151226-sya8  2026-12-16 15:12  sim-coupler      coupler period 0.62 …  candidate, period-sw…  21.7 kB  stub
+   20261216-151022-0gm4  2026-12-16 15:10  sim-coupler      coupler period 0.60 …  period-sweep-1         19.8 kB  stub
+   20261214-220531-0j8d  2026-12-14 22:05  exp-cavity_scan  overnight drift R3-C2  drift                  42.8 kB  stub
+   20250314-103000-00rf  2025-03-14 10:30  exp-cavity_scan  ring R1-C4, TE sweep   TE, cavity, imported    4.7 kB  stub
 ```
 
 Reading works all the same, since `entry.read` and `entry.path` reach for the file on the network
@@ -788,8 +788,8 @@ False (401, 2)
 
 ```console
 LAB-PC$ datman fetch 20261214-1042
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
-the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-07rj_ring-R3-C2-TE-sweep
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
+the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0k9w_ring-R3-C2-TE-sweep
 ```
 
 Annotations travel as well. A note written in the lab goes to the copy on the network drive at once,
@@ -797,10 +797,10 @@ and reaches the office with the next `datman sync` there:
 
 ```console
 LAB-PC$ datman note 20261214-1042 "seen from the lab: same dip after re-cleaving the fiber"
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
 
 $ datman sync
-merge    20261214-104217-07rj
+merge    20261214-104217-0k9w
 sync: merged 1
 ```
 
@@ -845,7 +845,7 @@ unsynced  1 not on the remote yet: `datman sync`
 version   0.3.0
 
 $ datman sync
-push     20261218-194136-0ts4
+push     20261218-194136-0haq
 sync: pushed 1
 ```
 
@@ -865,7 +865,7 @@ altered by hand, in the entry of section 3:
 
 ```console
 $ datman verify
-20261214-104217-07rj
+20261214-104217-0k9w
   data/scan.csv: content does not match its checksum
 problems in 1 entry
 ```
@@ -878,8 +878,8 @@ $ datman verify --remote
 no problems found
 
 $ datman fetch 20261214-1042
-★  20261214-104217-07rj  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
-the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-07rj_ring-R3-C2-TE-sweep
+★  20261214-104217-0k9w  2026-12-14 10:42  exp-cavity_scan  ring R3-C2, TE, 2 nm span  [TE, cavity, good]  33.3 kB
+the data is in D:/Data-Storage/exp-cavity_scan/2026-12/20261214-104217-0k9w_ring-R3-C2-TE-sweep
 
 $ datman verify
 no problems found
@@ -898,7 +898,7 @@ print(environment["python"], environment["packages"]["numpy"], len(environment["
 ```
 
 ```text
-601bc4214e068610db8908f11c9d07151410e236 False measure.py
+7bc5b82248bde93932f3d246d5d9bfeecb1e1ab1 False measure.py
 3.12.10 2.5.5 19 packages
 ```
 
@@ -984,7 +984,7 @@ print(result.source["script"], "| dirty:", result.source["dirty"])
 ```
 
 ```text
-Entry(20261219-104828-046j ana-cavity_scan 'R3-C2 TE linewidth, Lorentz fit' [linewidth])
+Entry(20261219-104828-0a0m ana-cavity_scan 'R3-C2 TE linewidth, Lorentz fit' [linewidth])
 ('code/fit.py', 'fit.json')
 studies/2026-12-19_R3-C2_linewidth/fit.py | dirty: True
 ```
@@ -1012,7 +1012,7 @@ for found in dm.find(project="ana-cavity_scan", where=lambda e: raw.id in e.meta
 ```
 
 ```text
-20261219-104828-046j R3-C2 TE linewidth, Lorentz fit 12.4 pm
+20261219-104828-0a0m R3-C2 TE linewidth, Lorentz fit 12.4 pm
 ```
 
 When a better method replaces this one, save its results as new entries and hide the old ones

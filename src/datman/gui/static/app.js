@@ -520,7 +520,6 @@
     return h("div", { class: "head", draggable: true,
         onclick: (event) => event.target.closest("button, input, a, label, .thumb") || toggleOpen(row.id),
         ondragstart: (event) => dragStart(event, row), ondragend: dragEnd,
-        onpointerdown: (event) => holdStart(event, row.id),
         oncontextmenu: (event) => {
           if (event.shiftKey || event.target.closest("input, textarea, a")) return; // the browser's own menu
           event.preventDefault();
@@ -551,7 +550,7 @@
   function moreMenu(near, row) {
     menu(near, [
       ui.dock.includes(row.id) ? ["Take out of the comparison", () => pin(row.id), "p"] : ["Compare", () => pin(row.id), "p, or drag it to the right"],
-      [selected.has(row.id) ? "Unselect" : "Select", () => pick(row.id), "x, or hold"],
+      [selected.has(row.id) ? "Unselect" : "Select", () => pick(row.id), "x, or drag along the list"],
       "-",
       ["Rename…", () => rename(row)],
       row.priority < 0 ? ["Unhide", () => act([row.id], "priority", 0)] : ["Hide", () => act([row.id], "priority", -1), "abandoned data"],
@@ -665,7 +664,9 @@
   let dragged = null; // the ids on their way
 
   function dragStart(event, row) {
+    if (!sweep && alongTheList()) sweepStart(); // the browser saw a drag first, but the mouse is going along the list
     if (sweep || event.target.closest("input, textarea")) return event.preventDefault();
+    pressEnd();
     dragged = selected.has(row.id) ? [...selected] : [row.id]; // a selected entry takes the selection along
     event.dataTransfer.setData("text/plain", dragged.join(" ")); // dropped into a terminal or an editor: the IDs
     event.dataTransfer.effectAllowed = "copy";
@@ -700,70 +701,90 @@
     if (ids.length) pinMany(ids);
   });
 
-  // --- holding the mouse on an entry selects it; moving on while holding selects what is passed ------------------
+  // --- selecting by dragging: along the list over entries, or from the empty space beside them -------------------
 
-  const HOLD = 380; // milliseconds
-  let sweep = null; // {from, base, adding, x, y} while a hold selects
-  let holding = 0;
+  const HOLD = 380; // milliseconds of holding still that select the entry under the mouse
+  let press = null; // {id, x, y, lx, ly, timer}: the mouse went down and it is not yet clear what for
+  let sweep = null; // {x0, y0, base, adding, x, y, band, dirty} while a drag selects
 
-  function holdStart(event, id) {
-    if (event.button !== 0 || event.target.closest("button, input, a, label, textarea")) return;
-    const [x, y] = [event.clientX, event.clientY];
-    const moved = (now) => Math.hypot(now.clientX - x, now.clientY - y) > 5 && cancel(); // on its way: that is a drag
-    const cancel = () => {
-      clearTimeout(holding);
-      for (const kind of ["pointerup", "pointercancel", "dragstart"]) removeEventListener(kind, cancel, true);
-      removeEventListener("pointermove", moved, true);
-    };
-    clearTimeout(holding);
-    for (const kind of ["pointerup", "pointercancel", "dragstart"]) addEventListener(kind, cancel, true);
-    addEventListener("pointermove", moved, true);
-    holding = setTimeout(() => (cancel(), sweepStart(id, x, y)), HOLD);
+  $("#main").addEventListener("pointerdown", (event) => {
+    if (event.button !== 0 || sweep) return;
+    // Not on what is clicked or typed into, and not inside an open entry: text there is marked as usual.
+    if (event.target.closest("button, input, a, label, textarea, select, #batch, .empty, .entry > .fold")) return;
+    const entry = event.target.closest("#list > .entry");
+    pressEnd();
+    press = { id: entry ? entry.dataset.id : null, x: event.clientX, y: event.clientY, lx: event.clientX, ly: event.clientY };
+    press.timer = setTimeout(() => press && press.id !== null && sweepStart(), HOLD);
+    addEventListener("pointermove", pressMove, true);
+    for (const kind of ["pointerup", "pointercancel"]) addEventListener(kind, pressEnd, true);
+  });
+
+  function pressMove(event) {
+    [press.lx, press.ly] = [event.clientX, event.clientY];
+    if (Math.hypot(press.lx - press.x, press.ly - press.y) < 3) return;
+    if (press.id === null || alongTheList()) sweepStart();
+    else pressEnd(); // across the list: the entry is being dragged to the comparison
   }
 
-  function sweepStart(id, x, y) {
-    if (!rows.some((row) => row.id === id)) return;
-    sweep = { from: id, base: new Set(selected), adding: !selected.has(id), x, y };
+  /** Whether the mouse has set off up or down rather than sideways. */
+  const alongTheList = () => press && Math.abs(press.ly - press.y) > Math.abs(press.lx - press.x);
+
+  function pressEnd() {
+    if (!press) return;
+    clearTimeout(press.timer);
+    removeEventListener("pointermove", pressMove, true);
+    for (const kind of ["pointerup", "pointercancel"]) removeEventListener(kind, pressEnd, true);
+    press = null;
+  }
+
+  function sweepStart() {
+    const { id, x, y, lx, ly } = press;
+    pressEnd();
+    const band = h("div", { class: "band" });
+    document.body.append(band);
+    // Begun on a selected entry, the drag lets go of what it passes. Where it began is kept as a place in the list, which may scroll.
+    sweep = { x0: x, y0: y + $("#main").scrollTop, base: new Set(selected), adding: id === null || !selected.has(id), x: lx, y: ly, band, dirty: true };
     document.body.classList.add("sweeping");
-    sweepTo(id);
+    getSelection().removeAllRanges();
     addEventListener("pointermove", sweepMove, true);
     addEventListener("pointerup", sweepEnd, true);
     addEventListener("pointercancel", sweepEnd, true);
-    requestAnimationFrame(sweepScroll);
-  }
-
-  /** Everything between where the hold began and this entry is selected (or, begun on a selected one, let go). */
-  function sweepTo(id) {
-    const order = rows.map((row) => row.id);
-    const [from, to] = [order.indexOf(sweep.from), order.indexOf(id)].sort((a, b) => a - b);
-    if (from < 0) return;
-    selected.clear();
-    sweep.base.forEach((other) => selected.add(other));
-    for (const other of order.slice(from, to + 1)) sweep.adding ? selected.add(other) : selected.delete(other);
-    sweep.at = id;
-    anchor = id;
-    decorate();
-    renderBatch();
+    sweepFrame();
   }
 
   function sweepMove(event) {
-    if (!sweep) return;
-    if (event) [sweep.x, sweep.y] = [event.clientX, event.clientY];
-    const under = document.elementFromPoint(sweep.x, sweep.y);
-    const entry = under && under.closest("#list > .entry");
-    if (entry && entry.dataset.id !== sweep.at) sweepTo(entry.dataset.id);
+    [sweep.x, sweep.y, sweep.dirty] = [event.clientX, event.clientY, true];
   }
 
-  function sweepScroll() {
+  /** Once per picture on the screen: near an edge the list moves on, and what the band touches is the selection. */
+  function sweepFrame() {
     if (!sweep) return;
     const main = $("#main");
-    const box = main.getBoundingClientRect();
-    const by = sweep.y < box.top + 36 ? -12 : sweep.y > box.bottom - 36 ? 12 : 0; // near an edge the list moves on
-    if (by) ((main.scrollTop += by), sweepMove());
-    requestAnimationFrame(sweepScroll);
+    const edge = main.getBoundingClientRect();
+    const by = sweep.y < edge.top + 36 ? -12 : sweep.y > edge.bottom - 36 ? 12 : 0;
+    if (by) ((main.scrollTop += by), (sweep.dirty = true));
+    if (sweep.dirty) {
+      sweep.dirty = false;
+      const began = sweep.y0 - main.scrollTop;
+      const box = { left: Math.min(sweep.x0, sweep.x), right: Math.max(sweep.x0, sweep.x), top: Math.min(began, sweep.y), bottom: Math.max(began, sweep.y) };
+      Object.assign(sweep.band.style, { left: box.left + "px", top: Math.max(box.top, edge.top) + "px", width: box.right - box.left + "px", height: Math.max(0, Math.min(box.bottom, edge.bottom) - Math.max(box.top, edge.top)) + "px" });
+      selected.clear();
+      sweep.base.forEach((id) => selected.add(id));
+      for (const [id, { el }] of made) {
+        const card = el.firstChild.getBoundingClientRect();
+        if (card.bottom < box.top || card.top > box.bottom || card.right < box.left || card.left > box.right) continue;
+        if (sweep.adding) selected.add(id);
+        else selected.delete(id);
+        anchor = id;
+      }
+      decorate();
+      renderBatch();
+    }
+    requestAnimationFrame(sweepFrame);
   }
 
   function sweepEnd() {
+    sweep.band.remove();
     sweep = null;
     document.body.classList.remove("sweeping");
     removeEventListener("pointermove", sweepMove, true);
@@ -1059,7 +1080,7 @@
     renderDock();
   });
   $("#help").addEventListener("click", (event) => popover(event.currentTarget, h("div", { class: "keys" },
-    [["drag", "an entry to the right: compare it"], ["hold", "select it; move on to select more"], ["right click", "the menu of an entry"],
+    [["drag ↕", "over entries, or from the empty space: select them"], ["drag →", "an entry to the right edge: compare it"], ["right click", "the menu of an entry"],
      ["/", "search"], ["j  k", "next, previous entry"], ["Enter", "open or close it"], ["x", "select it"], ["s", "star it"], ["p", "compare it"], ["c", "copy its ID"],
      ["Ctrl+Z", "take the last change back"], ["Esc", "clear the selection, close"]].flatMap(([key, what]) => [h("kbd", null, key), h("span", null, what)]))));
   $("#dock-grip").addEventListener("pointerdown", (event) => {

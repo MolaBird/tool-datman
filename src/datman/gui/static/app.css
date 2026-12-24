@@ -76,11 +76,12 @@ body.docked.dock-wide #dock { flex: 1; width: auto; border-left: 0; }
 .where { margin-top: 18px; font-size: 11.5px; color: var(--faint); overflow-wrap: anywhere; }
 
 /* --- status and batch bar ----------------------------------------------------------------- */
-#status { padding: 10px 2px 8px; color: var(--muted); display: flex; gap: 10px; align-items: center; min-height: 40px; }
+#status { padding: 0 2px; color: var(--muted); display: flex; gap: 10px; align-items: center; height: 48px; }
 #status b { color: var(--text); }
 #status .loose { color: var(--star); }
 #status .problem { color: var(--bad); }
-#batch { position: sticky; top: 0; z-index: 5; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; margin-bottom: 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+/* The bar for a selection takes the place of the line above the list: the list does not move when it comes and goes. */
+#batch { position: sticky; top: 0; z-index: 5; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 8px; padding: 6px 10px; min-height: 44px; margin: -46px 0 2px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 #batch[hidden] { display: none; }
 #batch .n { font-weight: 600; margin-right: 4px; }
 #batch .gap { flex: 1; }
@@ -219,7 +220,10 @@ body.diff-only .compare tr.same { display: none; }
 body.dragging #drop { display: flex; }
 body.dragging.docked #drop { width: calc(var(--dock) - 20px); }
 #drop.over { background: color-mix(in srgb, var(--accent) 82%, transparent); color: #fff; border-style: solid; }
-body.sweeping, body.sweeping * { user-select: none; cursor: cell !important; }
+#main { user-select: none; } /* a drag there selects entries, not their text */
+#main .entry > .fold, #main .empty, #main input, #main textarea { user-select: text; }
+.band { position: fixed; z-index: 30; pointer-events: none; border: 1px solid var(--accent); border-radius: 3px; background: color-mix(in srgb, var(--accent) 14%, transparent); }
+body.sweeping, body.sweeping * { user-select: none !important; cursor: cell !important; }
 #toasts { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; gap: 6px; z-index: 60; align-items: center; pointer-events: none; }
 .toast { background: #1f2530; color: #fff; border-radius: 8px; padding: 7px 12px; box-shadow: var(--shadow); display: flex; gap: 12px; align-items: center; pointer-events: auto; animation: rise .18s ease; max-width: 80vw; }
 .toast.bad { background: var(--bad); }

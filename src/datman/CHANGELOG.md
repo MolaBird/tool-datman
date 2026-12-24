@@ -9,8 +9,8 @@ What changed in each release of datman, newest first. A release is the git tag `
   place, put several side by side, copy an ID, a path or the preview, and change one entry or many
   at once, with undo. It follows what is saved and changed while it is open. It needs nothing
   installed and is not loaded by `import datman`. README, "The GUI".
-  Drag an entry to the right edge to compare it, hold the mouse on one and move on to select
-  several, right click for the menu of an entry.
+  Drag an entry sideways to the right edge to compare it, drag along the list to select several,
+  right click for the menu of an entry.
 - The name and the notes of an entry can now be changed, like its tags and priority: `entry.rename`,
   `entry.edit_note`, `entry.remove_note`, `entry.restore_note`; `entry.note_list` gives the notes
   one by one. The data, the metadata and the origin stay sealed. Every change is a line in the
