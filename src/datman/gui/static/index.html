@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="datman-key" content="@KEY@">
+<meta name="datman-version" content="@VERSION@">
+<title>datman</title>
+<link rel="icon" href="/static/icon.svg">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header id="top">
+  <button id="side-toggle" class="plain" title="Show or hide the filters">☰</button>
+  <a id="brand" href="#" title="Show everything">datman</a>
+  <div id="search-box">
+    <input id="search" type="search" placeholder="Search names, notes, tags, metadata…   ( / )" autocomplete="off" spellcheck="false">
+    <label id="fuzzy-box" title="Also find words that are mistyped or punctuated differently"><input id="fuzzy" type="checkbox"> fuzzy</label>
+  </div>
+  <select id="sort" title="Order of the entries">
+    <option value="priority">Important first</option>
+    <option value="newest">Newest first</option>
+    <option value="oldest">Oldest first</option>
+    <option value="name">By name</option>
+    <option value="largest">Largest first</option>
+  </select>
+  <div id="layout" class="segmented" title="Layout">
+    <button data-layout="list" title="List">☰ List</button>
+    <button data-layout="grid" title="Grid">▦ Grid</button>
+  </div>
+  <button id="dock-toggle" class="plain" title="Show or hide the comparison">Compare <span id="dock-count"></span></button>
+  <span id="live" title="">●</span>
+  <button id="help" class="plain" title="Keyboard shortcuts">?</button>
+</header>
+<div id="frame">
+  <nav id="side"></nav>
+  <main id="main">
+    <div id="status"></div>
+    <div id="batch" hidden></div>
+    <div id="list"></div>
+    <div id="more"></div>
+  </main>
+  <div id="dock-grip" title="Drag to resize"></div>
+  <aside id="dock"></aside>
+</div>
+<div id="drop"><span>Drop here to compare</span></div>
+<div id="toasts"></div>
+<datalist id="all-tags"></datalist>
+<script src="/static/app.js"></script>
+</body>
+</html>

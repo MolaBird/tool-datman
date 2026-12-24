@@ -120,6 +120,15 @@ def tag(text: str, minutes: int) -> dict[str, Any]:
     return journal.make_event("tag", text, by="Ruiheng Yin", host="XIAOXIN", at=LATER + timedelta(minutes=minutes))
 
 
+def change(action: str, value: Any, minutes: int, by: str = "Ruiheng Yin", host: str = "XIAOXIN") -> dict[str, Any]:
+    return journal.make_event(action, value, by=by, host=host, at=LATER + timedelta(minutes=minutes))
+
+
+def state_of(folder: Path) -> journal.State:
+    """What the record and the journal of an entry folder add up to."""
+    return journal.fold(read_json(folder / ENTRY_FILE), journal.read_events(folder))
+
+
 def annotate(folder: Path, *events: Mapping[str, Any]) -> None:
     """What annotating one copy of an entry does: append the events, then stamp the folder."""
     for event in events:
@@ -904,6 +913,55 @@ def test_an_annotation_that_reached_one_copy_only_is_caught_up(local: Path, remo
     assert journal.read_events(twin(local, lab)) == journal.read_events(lab) != []  # a stub keeps up as well
     assert not roots.is_complete(twin(local, lab))
     assert sync_roots(local, remote) == SyncReport()
+
+
+@pytest.mark.parametrize("lab_is_later", [True, False])
+def test_a_rename_and_a_note_edit_made_on_two_computers_merge_on_both(
+    local: Path, remote: Path, tmp_path: Path, lab_is_later: bool
+) -> None:
+    """Both computers work on their own copy while the remote is away; whoever syncs last is not the one who wins."""
+    lab = init_root(tmp_path / "lab", author="Tester")
+    first = note("measured at 3 mW", 1)
+    mine = make_entry(local, name="test device", events=[first])
+    sync_roots(local, remote)
+    assert sync_roots(lab, remote).pulled == [ident(mine)]
+    theirs, shared = twin(lab, mine), twin(remote, mine)
+    sealed = sealed_files(mine)
+
+    minute = 20 if lab_is_later else 5  # the laptop makes its changes at minutes 10 and 11
+    annotate(
+        mine,
+        change("name", "ring R3-C2, first cooldown", 10),
+        change("revise", (first["at"], "measured at 5 mW"), 11),
+    )
+    annotate(
+        theirs,
+        change("name", "ring R3-C2, the good one", minute, by="Somebody Else", host="LAB-PC"),
+        change("revise", (first["at"], "measured at 4 mW, checked"), minute + 1, by="Somebody Else", host="LAB-PC"),
+        change("revise", (journal.SEALED_NOTE, "current tuned by the controller"), minute + 2, by="Somebody Else", host="LAB-PC"),
+    )
+    assert state_of(mine).name != state_of(theirs).name
+
+    for root in (local, lab, local):  # the laptop syncs first, then the lab, then the laptop catches up
+        report = sync_roots(root, remote)
+        assert report.merged == [ident(mine)] and report.pushed == report.pulled == [] and report.ok
+
+    copies = [mine, shared, theirs]
+    assert state_of(mine) == state_of(shared) == state_of(theirs)
+    state = state_of(mine)
+    assert state.name == ("ring R3-C2, the good one" if lab_is_later else "ring R3-C2, first cooldown")  # the later rename
+    assert [text.text for text in state.notes] == [
+        "current tuned by the controller",
+        "measured at 4 mW, checked" if lab_is_later else "measured at 5 mW",  # and the later wording of the same note
+    ]
+    assert [text.at for text in state.notes] == [CREATED, LATER + timedelta(minutes=1)] and all(text.edited for text in state.notes)
+    assert len(journal.read_events(mine)) == 6 and len({(folder / JOURNAL_FILE).read_bytes() for folder in copies}) == 1
+    assert len({listed_stamp(folder) for folder in copies}) == 1 and listed_stamp(mine) == stamp_of(mine)
+    assert stamp_of(mine) // 10**9 == seconds(LATER + timedelta(minutes=22 if lab_is_later else 11))
+    assert sealed_files(mine) == sealed and read_json(theirs / ENTRY_FILE)["name"] == "test device"  # nothing sealed moved
+    assert {folder.name for folder in copies} == {mine.name} and not roots.is_complete(theirs)
+    assert sync_roots(local, remote) == SyncReport() == sync_roots(lab, remote)
+    assert sync_roots(local, remote, deep=True) == SyncReport() == sync_roots(lab, remote, deep=True)
 
 
 def test_a_stale_stamp_alone_is_set_right_without_being_reported(local: Path, remote: Path) -> None:

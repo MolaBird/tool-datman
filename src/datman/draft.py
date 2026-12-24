@@ -395,11 +395,7 @@ class Draft:
 # --- creation -----------------------------------------------------------------------------
 
 
-def _clean_name(name: str) -> str:
-    """An entry name on one line; it must show at least one character."""
-    if not isinstance(name, str) or not name.strip():
-        raise ValueError(f"an entry needs a name with at least one visible character, got {name!r}")
-    return " ".join(name.split())
+_clean_name = _util.clean_name
 
 
 def _clean_project(project: str) -> str:

@@ -3,9 +3,10 @@
 Sealed, searchable storage for research data.
 
 One call saves a dataset (raw files, metadata, notes and a preview image) as one folder outside the
-project repository: on this computer, and on the backed-up network drive. A saved entry can no
-longer be changed. Notes, tags and a priority can still be added, and every entry of every project
-can be searched by any of them.
+project repository: on this computer, and on the backed-up network drive. The data and metadata of
+a saved entry can no longer be changed. Its name, tags, notes and priority stay yours to change, and
+every entry of every project can be searched by any of them, from Python, the command line, or a
+page in the browser (`datman gui`).
 
 ```python
 import datman as dm
@@ -65,7 +66,7 @@ needs `git`). From then on, each script or notebook that uses datman, and each `
 reads the store, says once that a newer version exists:
 
 ```
-datman 0.3.0 is available (this is 0.2.0). Update: `datman update`. What changed: `datman changelog`.
+datman 0.4.0 is available (this is 0.3.0). Update: `datman update`. What changed: `datman changelog`.
 ```
 
 `datman update` shows what changed and installs that release from the repository this installation
@@ -188,7 +189,7 @@ D:\Data-Storage\
         data\             your files, exactly as written
           scan.csv
           scan.npz
-        journal.jsonl     notes, tags and priority changes added later, one line each
+        journal.jsonl     changes of name, tags, notes and priority made later, one line each
     environment.jsonl     the package versions of this project over time
 ```
 
@@ -239,20 +240,75 @@ matches along with the exact ones. A fuzzy search takes up to a tenth longer.
 
 In a notebook, an entry shows as a card with its preview and a search result as a gallery of cards.
 `dm.find(...).frame()` gives a pandas DataFrame with one row per entry and one column per metadata
-value (`rows()` gives the same as plain dicts). `dm.find(...).gallery()` writes a page with all
-previews and a search box and opens it in the browser; the previews are read from the entry folders,
-so the page is for this computer, not for sending.
+value (`rows()` gives the same as plain dicts). `dm.find(...).gallery()` writes a single page with
+all previews and a search box and opens it in the browser. It is a snapshot to keep; the previews
+are read from the entry folders, so it shows them on this computer only. For everyday browsing there
+is the GUI.
 
 `entry.read` loads `.json`, `.txt` `.md` `.log`, `.npy`, `.npz` and `.csv` (a DataFrame; text without
 pandas) and gives bytes for anything else. A plain array saved as `.csv` has no header line, which
 `read` would take its first row for: read it with `numpy.loadtxt(entry.path(name), delimiter=",")`,
 or save arrays as `.npy`.
 
-## Notes, tags and priority
+## The GUI
 
-A sealed entry never changes, but it can be annotated. Annotations are appended to `journal.jsonl`
-with your name, the computer and the time. An annotation is never changed or removed, so the history
-stays; a wrong note is put right by another note.
+```bash
+datman gui
+```
+
+opens a page in the browser for browsing, comparing and annotating every entry on this computer. It
+starts from any folder, shows all projects, and follows what is saved or changed while it is open,
+whether by the page, a script, the command line or a sync.
+
+![An entry opened in the datman GUI](docs/gui-browse.png)
+
+- **Find.** The search box takes the words of `dm.find` and searches as you type; when no entry
+  holds them exactly the close ones are listed, and "fuzzy" lists those always. On the left:
+  projects (Ctrl+click picks several), what to show (normal, starred, all, hidden), a time range,
+  and the tags of the listed entries with their counts. A click on a tag asks for it, a second click
+  excludes it, a third lets go. The order is chosen at the top. The filters are kept in the address
+  of the page, so a view can be bookmarked.
+- **Look.** A click opens an entry where it stands: preview, notes, tags, the metadata as a tree
+  whose branches fold, files, origin and history. There is a list and a grid layout. A click on a
+  preview shows it large; the arrow keys step through the previews.
+- **Compare.** Drag an entry to the right edge of the window and it joins the comparison there:
+  the previews side by side and one line per metadata value, the differing ones marked.
+  "differences only" leaves out the rest, "Wide" gives it the window. It stays while you browse
+  on, and after a reload.
+- **Copy.** "Copy" gives the ID, the line `dm.get("...")`, the local path, the remote path, the
+  preview as an image, or the name. A click on a metadata value copies it.
+- **Change.** Star, hide, rename, tag, and add, edit or remove notes. A right click on an entry
+  opens its menu. Every change offers "Undo" (also Ctrl+Z) and goes to the journal like any other.
+- **Many at once.** Hold the mouse on an entry to select it, and move on over others while holding
+  to select them too; or tick them (Shift+click takes a range, "select all" every entry that
+  matches). The bar that appears stars, hides, tags, untags or annotates all of them; tagging a
+  selection is how entries are grouped. Dragging a selected entry takes the selection along.
+- **Keys.** `/` search, `j` `k` next and previous, Enter open, `x` select, `s` star, `p` compare,
+  `c` copy the ID, Esc.
+
+![Three entries compared](docs/gui-compare.png)
+
+`datman gui` runs until Ctrl+C in its terminal. Started again while it runs, it opens the same page.
+`--no-browser` prints the address without opening it, `--port N` chooses the port (8642 otherwise).
+
+- **For this computer only.** The page is served to 127.0.0.1 and to nobody without the key in the
+  address that `datman gui` opens. The key stays in that address, so a bookmark of the page works;
+  it is kept in `gui.json` next to the settings file.
+- **What it shows.** The entries in the local folder, with the stubs of entries from other
+  computers. The first start of a large store reads every record: about 10 s for 17,500 entries
+  here, longer from a cold disk, and the page fills while it reads.
+- **Where a change goes.** To both copies, as everywhere in datman. When the remote cannot be
+  reached, to this computer, and the next `datman sync` passes it on.
+- **Weight.** No dependencies and no build step. With Pillow the small previews of the list are
+  downscaled. `import datman` does not load the GUI.
+
+## Name, tags, notes and priority
+
+The data, the metadata and the origin of an entry are sealed. Its name, tags, notes and priority are
+your judgement of it and can be changed at any time. Each change is one line in `journal.jsonl` with
+your name, the computer and the time; lines are only ever added. The history therefore stays, two
+computers that both changed an entry merge on `datman sync`, and nothing is lost: a note that was
+removed can be brought back.
 
 ```python
 entry.note("resonance at 1550.12 nm, clean lorentzian")
@@ -260,9 +316,25 @@ entry.tag("good", "paper").untag("todo")
 entry.star()             # priority 1: listed before everything else
 entry.hide()             # priority -1: left out of searches unless hidden=True
 entry.set_priority(2)    # any whole number; higher comes first, 0 is normal
+
+entry.rename("ring R3-C2, TE sweep, 2 nm span")
+entry.note_list          # the notes one by one: each has at, by, text, id, edited
+entry.edit_note(-1, "resonance at 1550.12 nm")   # 1 is the first note, -1 the last
+removed = entry.note_list[0]
+entry.remove_note(removed)
+entry.restore_note(removed)
+
+dm.find(tags="todo", since="2026-12-01").tag("batch-3")   # the same change to all that is found
+dm.find("misaligned").hide()                              # also untag, star, set_priority, note
 ```
 
-There is no delete: an entry that went wrong is hidden, not removed.
+- **Renaming** changes the name that is shown and searched. The folder keeps the name it was sealed
+  with, since the id is what identifies an entry; `entry.record["name"]` still holds that name and a
+  search finds the entry by either.
+- **Metadata cannot be edited.** A wrong value is put right in a note.
+- **There is no delete.** An entry that went wrong is hidden, not removed.
+- **Mixed versions.** datman before 0.3 reads such entries but shows the sealed name and the notes
+  as first written. Update every computer to see the same.
 
 ## Two copies, several computers
 
@@ -310,9 +382,13 @@ error end with exit status 1.
 | `datman ls [WORDS] [-z] [-t TAG] [-T TAG] [--since D] [--until D] [--author A] [--starred] [--hidden] [-p PROJECT \| -A] [-n N] [--remote]` | list entries: 30 unless `-n` says otherwise (`-n 0`: all). `-t`: carrying this tag, `-T`: not carrying it, `-A`: every project, `--remote`: also look on the remote, `-z`: also close matches of WORDS, which are listed anyway when nothing matches exactly |
 | `datman show ID` | everything about one entry |
 | `datman open ID` | open the entry folder in the file manager |
-| `datman note ID TEXT`, `tag ID TAG...`, `untag ID TAG...` | annotate |
+| `datman note ID TEXT`, `note ID --edit N TEXT`, `note ID --remove N` | add a note; replace the text of note N; take note N away. N is the number of the note in `datman show`: 1 for the first, -1 for the last |
+| `datman tag ID TAG...`, `untag ID TAG...` | add and remove tags |
+| `datman rename ID NAME` | give the entry another name; its id and its folder stay as they are |
 | `datman star ID...`, `hide ID...`, `priority ID LEVEL` | set the priority |
-| `datman gallery [filters as for ls] [-o FILE]` | write the preview page and open it |
+| `datman batch [filters as for ls] [--add-tag TAG] [--remove-tag TAG] [--star \| --hide \| --priority LEVEL] [--note TEXT] [-y]` | make the same change to every entry that matches: it lists them and asks first (`-y`: without asking). Close matches of WORDS count with `-z` only |
+| `datman gui [--port N] [--no-browser]` | browse, compare and annotate the entries of this computer in the browser |
+| `datman gallery [filters as for ls] [-o FILE]` | write a single page with the previews, to keep, and open it |
 | `datman sync [-p PROJECT] [--pull stubs\|full\|none] [--deep]` | bring this computer and the remote in step |
 | `datman fetch ID` | bring the data files of an entry here |
 | `datman verify [-p PROJECT \| -A] [--remote] [--quick]` | check entries against their checksums |

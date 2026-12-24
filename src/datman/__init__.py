@@ -11,7 +11,7 @@ a journal of later notes. Entries are written to a local root and mirrored to a 
 
 from __future__ import annotations
 
-__version__ = "0.2.1"
+__version__ = "0.3.0"
 
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime

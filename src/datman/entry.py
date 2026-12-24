@@ -1,7 +1,8 @@
 """A sealed entry: its record, its files and its journal.
 
-An `Entry` never changes sealed content. Notes, tags and priority changes are appended to the
-journal of every copy of the entry; everything else here only reads.
+An `Entry` never changes sealed content: the files, the metadata and where the entry came from. Its
+name, tags, notes and priority can be changed at any time; each change is appended to the journal of
+every copy of the entry. Everything else here only reads.
 """
 
 from __future__ import annotations
@@ -17,16 +18,29 @@ from typing import IO, Any
 from . import _util
 from ._util import DATA_DIR, ENTRY_FILE, JOURNAL_FILE
 from .errors import DatmanError, EntryNotFound, IntegrityError, SealedError
-from .journal import Event, State, append_event, fold, make_event, merge_events, read_events, reconcile, stamp
+from .journal import (
+    SEALED_NOTE,
+    Event,
+    Note,
+    State,
+    append_event,
+    fold,
+    make_event,
+    merge_events,
+    read_events,
+    reconcile,
+    stamp,
+)
 
 
 class Entry:
     """One sealed entry, read from its folder.
 
-    Fixed at sealing: `record` (the parsed entry.json, treat it as read-only), `id`, `name`,
-    `project`, `author`, `host`, `created`, `sealed`, `meta`, `source` and `seal`. `folder` is the
-    copy this object reads and `location` labels the root that holds it. `tags`, `priority` and
-    `notes` are the sealed values with the journal applied.
+    Fixed at sealing: `record` (the parsed entry.json, treat it as read-only), `id`, `project`,
+    `author`, `host`, `created`, `sealed`, `meta`, `source` and `seal`. `folder` is the copy this
+    object reads and `location` labels the root that holds it. `name`, `tags`, `priority` and
+    `notes` are the sealed values with the journal applied: `rename`, `tag`, `untag`,
+    `set_priority`, `note`, `edit_note` and `remove_note` change them.
     """
 
     def __init__(
@@ -48,7 +62,6 @@ class Entry:
             self.sealed: datetime = _util.parse_time(record["sealed"])
         except (KeyError, TypeError, ValueError, OverflowError, OSError) as error:  # the last two: absurd dates
             raise IntegrityError(f"{self.folder / ENTRY_FILE} is not a usable entry record: {error!r}") from error
-        self.name = str(record.get("name", ""))
         self.project = str(record.get("project", ""))
         self.author = str(record.get("author", ""))
         self.host = str(record.get("host", ""))
@@ -68,8 +81,8 @@ class Entry:
     def __setattr__(self, name: str, value: Any) -> None:
         if isinstance(getattr(type(self), name, None), property):
             raise SealedError(
-                f"Entry.{name} cannot be assigned: an entry is sealed. "
-                "Annotate it with note(), tag(), untag() or set_priority()."
+                f"Entry.{name} cannot be assigned. "
+                "Change an entry with rename(), tag(), untag(), set_priority(), note(), edit_note() or remove_note()."
             )
         super().__setattr__(name, value)
 
@@ -81,6 +94,11 @@ class Entry:
         if self._events is None:
             self._events = merge_events(read_events(self.folder))
         return list(self._events)
+
+    @property
+    def name(self) -> str:
+        """The name as it is now: the sealed name (`record["name"]`) unless the entry was renamed."""
+        return self._effective().name
 
     @property
     def tags(self) -> tuple[str, ...]:
@@ -95,10 +113,15 @@ class Entry:
     @property
     def notes(self) -> str:
         """All notes as text: the sealed note, then later ones as `[YYYY-MM-DD HH:MM author] text`."""
-        notes = list(self._effective().notes)
-        parts = [notes.pop(0).text] if self.record.get("notes") else []
-        parts += [f"[{note.at:%Y-%m-%d %H:%M} {note.by}] {note.text}" for note in notes]
-        return "\n\n".join(parts)
+        return "\n\n".join(
+            note.text if note.id == SEALED_NOTE else f"[{note.at:%Y-%m-%d %H:%M} {note.by}] {note.text}"
+            for note in self._effective().notes
+        )
+
+    @property
+    def note_list(self) -> tuple[Note, ...]:
+        """The notes one by one, oldest first: each has `at`, `by`, `text`, `id` and `edited`."""
+        return self._effective().notes
 
     def _effective(self) -> State:
         if self._state is None:
@@ -193,9 +216,44 @@ class Entry:
 
     # --- annotations ----------------------------------------------------------------------
 
+    def rename(self, name: str) -> Entry:
+        """Give the entry another name. Its folder keeps the name it was sealed with: the id is what identifies it."""
+        name = _util.clean_name(name)
+        return self if name == self.name else self._annotate([("name", name)])
+
     def note(self, text: str) -> Entry:
         """Add a note."""
         return self._annotate([("note", text)])
+
+    def edit_note(self, which: int | str | Note, text: str) -> Entry:
+        """Replace the text of a note. `which`: its number in `note_list` from 1, -1 for the last, or the note itself."""
+        note = self._note(which)
+        return self if str(text).strip() == note.text else self._annotate([("revise", (note.id, text))])
+
+    def remove_note(self, which: int | str | Note) -> Entry:
+        """Take a note away. The journal keeps what it said: `restore_note` brings it back."""
+        return self._annotate([("retract", self._note(which).id)])
+
+    def restore_note(self, which: str | Note) -> Entry:
+        """Bring back a note that was removed: the note itself as `remove_note` found it, or its id."""
+        ident = which.id if isinstance(which, Note) else which
+        for note in self._effective().removed:
+            if note.id == ident:
+                return self._annotate([("revise", (note.id, note.text))])
+        raise ValueError(f"entry {self.id} has no removed note {ident!r}")
+
+    def _note(self, which: int | str | Note) -> Note:
+        notes = self._effective().notes
+        if isinstance(which, int) and not isinstance(which, bool):
+            if which == 0 or abs(which) > len(notes):
+                count = f"{len(notes)} note{'' if len(notes) == 1 else 's'}"
+                raise ValueError(f"entry {self.id} has {count}: there is no note {which} (1 is the first, -1 the last)")
+            return notes[which - 1 if which > 0 else which]
+        ident = which.id if isinstance(which, Note) else which
+        for note in notes:
+            if note.id == ident:
+                return note
+        raise ValueError(f"entry {self.id} has no note {ident!r}")
 
     def tag(self, *tags: str) -> Entry:
         """Add tags."""

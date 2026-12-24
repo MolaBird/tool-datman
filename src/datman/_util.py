@@ -139,6 +139,13 @@ def month_of(entry_id: str) -> str:
     return f"{entry_id[:4]}-{entry_id[4:6]}"
 
 
+def clean_name(name: str) -> str:
+    """An entry name on one line; it must show at least one character."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"an entry needs a name with at least one visible character, got {name!r}")
+    return " ".join(name.split())
+
+
 def clean_tags(tags: str | Iterable[str] | None) -> list[str]:
     """Normalise tags to a sorted list without duplicates. A single string may list several, comma-separated."""
     if tags is None:

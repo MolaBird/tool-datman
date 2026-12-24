@@ -20,6 +20,7 @@ import pytest
 from datman import display
 from datman._util import shown
 from datman.display import entries_html, entries_table, entry_html, entry_line, entry_text, gallery_page, meta_items
+from datman.journal import SEALED_NOTE, Note
 
 CREATED = datetime(2026, 12, 16, 21, 58, 6, tzinfo=timezone(timedelta(hours=-7)))
 FOLDER = Path("/data/exp-cavity_scan/2026-12/20261216-215806-k3f9_test-device").absolute()  # never touched
@@ -38,6 +39,7 @@ class FakeEntry:
     tags: tuple[str, ...] = ()
     priority: int = 0
     notes: str = ""
+    note_list: tuple[Note, ...] = ()
     meta: dict[str, Any] = field(default_factory=dict)
     source: dict[str, Any] = field(default_factory=dict)
     files: tuple[str, ...] = ()
@@ -54,10 +56,22 @@ def numbered(number: int, **fields: Any) -> FakeEntry:
     return FakeEntry(id=f"{created:%Y%m%d-%H%M%S}-n{number:03d}", created=created, name=f"run {number}", **fields)
 
 
+def later(day: int, hour: int, minute: int) -> datetime:
+    """A moment of that December, in the time zone of the entries."""
+    return datetime(2026, 12, day, hour, minute, tzinfo=CREATED.tzinfo)
+
+
+def noted(day: int, hour: int, minute: int, text: str, by: str = "Ada Lovelace", edited: datetime | None = None) -> Note:
+    """A note as the journal gives it: named by the time it was added."""
+    at = later(day, hour, minute)
+    return Note(at, by, text, at.isoformat(timespec="milliseconds"), edited)
+
+
 RICH = FakeEntry(
     tags=("good", "manual"),
     priority=2,
     notes="current tuned by hand\n\n[2026-12-18 10:12 Ada Lovelace] looks good",
+    note_list=(Note(CREATED, "Ada Lovelace", "current tuned by hand", SEALED_NOTE), noted(18, 10, 12, "looks good")),
     meta={"lockin": {"time_constant_s": 0.3}, "points": 41, "ok": True, "fit": None, "sweep_nm": [1550.0, 1551.0]},
     source={
         "repo": "https://github.com/user/exp-cavity_scan",
@@ -211,9 +225,9 @@ def test_entry_text_says_everything() -> None:
             "  scan.csv           17.8 kB",
             "",
             "notes",
-            "  current tuned by hand",
+            "  1  current tuned by hand",
             "",
-            "  [2026-12-18 10:12 Ada Lovelace] looks good",
+            "  2  [2026-12-18 10:12 Ada Lovelace] looks good",
             "",
             "metadata",
             "  lockin.time_constant_s = 0.3",
@@ -253,6 +267,67 @@ def test_entry_text_marks_hidden_entries_and_stubs() -> None:
     assert hidden[0] == "dark count (hidden)" and "  priority  -1 hidden" in hidden
     assert "  data      stub (the data files are not in this folder)" in stub.splitlines()
     assert "stub" not in entry_text(PLAIN) and "hidden" not in entry_text(PLAIN)
+
+
+def test_entry_text_numbers_the_notes_and_says_which_were_edited() -> None:
+    """The number in front of a note is the N of `datman note ID --edit N` and `--remove N`."""
+    notes = (
+        Note(CREATED, "Ada Lovelace", "sealed with this note", SEALED_NOTE, later(19, 8, 0)),
+        noted(18, 10, 12, "first line\nsecond line\n\nafter a gap", by="Grace Hopper"),
+        noted(18, 10, 15, "remeasured", edited=later(20, 9, 30)),
+        noted(18, 10, 20, "one line\u2028and another"),
+    )
+    lines = entry_text(replace(PLAIN, note_list=notes, meta={"points": 41})).splitlines()
+    assert lines[lines.index("notes") : lines.index("metadata")] == [
+        "notes",
+        "  1  [edited 2026-12-19 08:00] sealed with this note",
+        "",
+        "  2  [2026-12-18 10:12 Grace Hopper] first line",
+        "     second line",
+        "",
+        "     after a gap",
+        "",
+        "  3  [2026-12-18 10:15 Ada Lovelace, edited 2026-12-20 09:30] remeasured",
+        "",
+        "  4  [2026-12-18 10:20 Ada Lovelace] one line",
+        "     and another",
+        "",
+    ]
+    assert "notes" not in entry_text(replace(PLAIN, notes="text that no note of the list holds")).splitlines()
+
+
+def test_entry_text_keeps_the_numbers_of_many_notes_in_one_column() -> None:
+    notes = tuple(noted(18, 10, minute, f"note {minute}\nits second line", by="Ada") for minute in range(1, 12))
+    lines = entry_text(replace(PLAIN, note_list=notes)).splitlines()
+    body = lines[lines.index("notes") + 1 :]
+    assert body[:3] == ["   1  [2026-12-18 10:01 Ada] note 1", "      its second line", ""]
+    assert body[-2:] == ["  11  [2026-12-18 10:11 Ada] note 11", "      its second line"]
+    assert [line.split()[0] for line in body if line[:4].strip()] == [str(number) for number in range(1, 12)]
+
+
+def test_entry_text_says_what_a_renamed_entry_was_sealed_as() -> None:
+    renamed = replace(RICH, name="ring R3-C2, the good one", record={**RICH.record, "name": "test-device"})
+    lines = entry_text(renamed).splitlines()
+    assert lines[:4] == [
+        "★★ ring R3-C2, the good one",
+        "  id         20261216-215806-k3f9",
+        "  sealed as  test-device",
+        "  project    exp-cavity_scan",
+    ]
+    assert len(lines) == len(entry_text(RICH).splitlines()) + 1
+    never_renamed = replace(RICH, record={**RICH.record, "name": "test-device"})
+    assert entry_text(never_renamed) == entry_text(RICH) and "sealed as" not in entry_text(RICH)
+    assert "sealed as" not in entry_text(replace(PLAIN, name="two lines", record={"name": "two\nlines"}))  # the same on one line
+    assert "sealed as" not in entry_text(replace(PLAIN, record={"name": ""})) + entry_text(replace(PLAIN, record={"name": None}))
+
+
+def test_every_listing_shows_the_name_an_entry_has_now() -> None:
+    renamed = replace(RICH, name="ring R3-C2, the good one", record={**RICH.record, "name": "sealed-name"})
+    assert "  ring R3-C2, the good one  " in entry_line(renamed)
+    assert '<span class="datman-star">★★</span> ring R3-C2, the good one</div>' in entry_html(renamed)
+    assert page_data(gallery_page([renamed]))[0]["name"] == "ring R3-C2, the good one"
+    for shown_as in (entry_line(renamed), entries_table([renamed]), entry_html(renamed), entries_html([renamed]), gallery_page([renamed])):
+        assert "ring R3-C2, the good one" in shown_as and "sealed-name" not in shown_as
 
 
 def test_entry_text_keeps_long_and_odd_values_on_one_line() -> None:

@@ -204,8 +204,10 @@ def test_a_record_from_a_newer_version_still_loads(tmp_path: Path) -> None:
     assert entry.created.utcoffset().total_seconds() == 3600
     assert entry.read("a.bin") == b"abc"
     assert entry.verify() == []
-    with pytest.raises(DatmanError, match="newer datman"):
-        entry.star()
+    for annotate in (entry.star, lambda: entry.rename("named by an older datman"), lambda: entry.remove_note(1)):
+        with pytest.raises(DatmanError, match="newer datman"):
+            annotate()
+    assert names_in(folder) == ["data", "entry.json"]
 
 
 def test_a_record_with_only_the_essentials_gets_empty_defaults(tmp_path: Path) -> None:
@@ -222,10 +224,11 @@ def test_a_record_with_only_the_essentials_gets_empty_defaults(tmp_path: Path) -
 
 def test_sealed_state_cannot_be_assigned(folder: Path) -> None:
     entry = Entry(folder)
-    for name, value in [("tags", ("x",)), ("priority", 3), ("notes", "new"), ("files", ()), ("journal", []), ("preview", None)]:
-        with pytest.raises(SealedError, match=r"note\(\), tag\(\)"):
+    assigned = [("tags", ("x",)), ("priority", 3), ("notes", "new"), ("files", ()), ("journal", []), ("preview", None)]
+    for name, value in [*assigned, ("name", "another name"), ("note_list", ())]:
+        with pytest.raises(SealedError, match=rf"Entry\.{name} cannot be assigned.*rename\(\), tag\(\).*edit_note\(\)"):
             setattr(entry, name, value)
-    assert (entry.tags, entry.priority, entry.notes) == (("manual",), 0, "current tuned by hand")
+    assert (entry.name, entry.tags, entry.priority, entry.notes) == ("test-device", ("manual",), 0, "current tuned by hand")
     assert not (folder / "journal.jsonl").exists()
 
 
@@ -535,6 +538,159 @@ def test_the_journal_property_hands_out_a_copy(folder: Path) -> None:
     assert len(entry.journal) == 1 and entry.priority == 1
 
 
+# --- another name, another wording --------------------------------------------------------
+
+
+def test_rename_changes_the_name_and_nothing_that_was_sealed(folder: Path) -> None:
+    before = files_of(folder)
+    entry = Entry(folder, author="Reviewer", host="LAB-PC")
+
+    assert entry.rename("  ring R3-C2,\n the good   one ") is entry
+
+    assert entry.name == "ring R3-C2, the good one"
+    assert entry.record["name"] == "test-device"  # what it was sealed as stays in the record ...
+    assert entry.folder == folder and names_in(folder.parent) == [folder.name]  # ... and in the name of the folder
+    (event,) = entry.journal
+    assert (action_of(event), event["name"]) == ("name", "ring R3-C2, the good one")
+    assert (event["by"], event["host"]) == ("Reviewer", "LAB-PC") and _util.parse_time(event["at"]) >= entry.sealed
+    assert repr(entry) == f"Entry({entry.id} exp-cavity_scan 'ring R3-C2, the good one' [manual])"
+
+    again = Entry(folder)
+    assert (again.name, again.record["name"], again.id) == ("ring R3-C2, the good one", "test-device", entry.id)
+    after = files_of(folder)
+    assert json.loads(after.pop("journal.jsonl")) == event and after == before
+    assert again.verify() == []
+
+
+def test_the_last_rename_counts_and_the_sealed_name_can_come_back(folder: Path) -> None:
+    entry = Entry(folder).rename("second name").rename("third name")
+    assert (entry.name, Entry(folder).name) == ("third name", "third name")
+    entry.rename("test-device")  # a change like any other: the journal says who took the old name back, and when
+    assert Entry(folder).name == "test-device"
+    assert [event["name"] for event in entry.journal] == ["second name", "third name", "test-device"]
+
+
+def test_rename_to_the_name_an_entry_has_writes_nothing(folder: Path) -> None:
+    entry = Entry(folder)
+    assert entry.rename("test-device") is entry and entry.rename("  test-device \n") is entry
+    assert entry.journal == [] and not (folder / "journal.jsonl").exists()
+    assert folder.stat().st_mtime == int(entry.sealed.timestamp())  # not even the stamp moved
+
+    entry.rename("second name").rename("second name").rename(" second \n name ")
+    assert [event["name"] for event in entry.journal] == ["second name"]
+
+
+def test_a_name_has_to_show_something(folder: Path) -> None:
+    entry = Entry(folder)
+    for name in ("", "   ", "\n\t", None, 5, ["a name"]):
+        with pytest.raises(ValueError, match="needs a name"):
+            entry.rename(name)  # type: ignore[arg-type]
+    assert entry.name == "test-device" and not (folder / "journal.jsonl").exists()
+
+
+def test_note_list_gives_the_notes_one_by_one(folder: Path, tmp_path: Path) -> None:
+    entry = Entry(folder, author="Reviewer")
+    (sealed,) = entry.note_list
+    assert sealed == journal.Note(entry.created, "Ruiheng Yin", "current tuned by hand", "sealed", None)
+
+    entry.note("first").note("second\nwith two lines")
+
+    first, second = entry.journal
+    assert entry.note_list == (
+        sealed,
+        journal.Note(_util.parse_time(first["at"]), "Reviewer", "first", first["at"], None),
+        journal.Note(_util.parse_time(second["at"]), "Reviewer", "second\nwith two lines", second["at"], None),
+    )
+    assert isinstance(entry.note_list, tuple) and Entry(folder).note_list == entry.note_list
+    assert [note.id for note in entry.note_list] == [journal.SEALED_NOTE, first["at"], second["at"]]
+    assert entry.notes.split("\n\n", 1)[0] == sealed.text and len(entry.notes.split("\n\n")) == 3
+
+    bare = new_draft(tmp_path, name="sealed without a note").seal(month(tmp_path))
+    assert bare.note_list == () and [note.text for note in bare.note("first").note_list] == ["first"]
+
+
+def test_edit_note_replaces_the_text_of_one_note(folder: Path) -> None:
+    entry = Entry(folder, author="Reviewer").note("first").note("second")
+    added = entry.journal[0]
+
+    assert entry.edit_note(2, "  first, said better \n") is entry
+
+    revised = entry.journal[-1]
+    assert list(revised) == ["at", "by", "host", "revise", "text"]
+    assert (revised["revise"], revised["text"], revised["by"]) == (added["at"], "first, said better", "Reviewer")
+    assert [note.text for note in entry.note_list] == ["current tuned by hand", "first, said better", "second"]
+    assert (entry.note_list[1].at, entry.note_list[1].edited) == (_util.parse_time(added["at"]), _util.parse_time(revised["at"]))
+    assert [note.edited for note in entry.note_list[::2]] == [None, None]
+    assert entry.notes.split("\n\n")[1] == f"[{_util.parse_time(added['at']):%Y-%m-%d %H:%M} Reviewer] first, said better"
+
+    entry.edit_note(1, "tuned by hand, twice")  # the note it was sealed with
+    assert entry.journal[-1]["revise"] == "sealed" and entry.notes.startswith("tuned by hand, twice\n\n[")
+    assert entry.record["notes"] == "current tuned by hand"
+    entry.edit_note(-1, "second, said better")  # the last one
+    entry.edit_note(entry.note_list[1], "first, a third wording")  # a note itself ...
+    entry.edit_note(entry.note_list[1].id, "first, a fourth wording")  # ... or what names it
+    texts = ["tuned by hand, twice", "first, a fourth wording", "second, said better"]
+    assert [note.text for note in entry.note_list] == texts == [note.text for note in Entry(folder).note_list]
+    assert [event["note"] for event in entry.journal if "note" in event] == ["first", "second"]  # the first wordings are kept
+    assert Entry(folder).verify() == []
+
+
+def test_edit_note_with_the_text_a_note_has_writes_nothing(folder: Path) -> None:
+    entry = Entry(folder).note("first")
+    written = (folder / "journal.jsonl").read_bytes()
+    assert entry.edit_note(1, "current tuned by hand") is entry and entry.edit_note(2, " first \n") is entry
+    assert (folder / "journal.jsonl").read_bytes() == written and len(entry.journal) == 1
+    assert entry.note_list[1].edited is None
+
+
+def test_remove_note_takes_a_note_away_and_the_journal_keeps_what_it_said(folder: Path) -> None:
+    entry = Entry(folder).note("first").note("second").note("third")
+    first, second, third = (event["at"] for event in entry.journal)
+
+    assert entry.remove_note(2) is entry
+    assert [note.text for note in entry.note_list] == ["current tuned by hand", "second", "third"]  # the numbers move up
+    entry.remove_note(-1).remove_note(1)
+    assert [note.text for note in entry.note_list] == ["second"] and entry.notes.endswith("] second")
+    assert [event["retract"] for event in entry.journal if "retract" in event] == [first, third, "sealed"]
+    assert [event["note"] for event in entry.journal if "note" in event] == ["first", "second", "third"]
+    assert entry.record["notes"] == "current tuned by hand"
+
+    entry.remove_note(entry.note_list[0])
+    assert entry.note_list == () == Entry(folder).note_list and entry.notes == ""
+    assert [note.text for note in entry.note("a new start").note_list] == ["a new start"]
+    assert Entry(folder).verify() == []
+
+
+def test_a_note_that_is_not_there_cannot_be_edited_or_removed(folder: Path, tmp_path: Path) -> None:
+    entry = Entry(folder).note("first")
+    for which in (0, 3, -3, 99):
+        with pytest.raises(ValueError, match=rf"{entry.id} has 2 notes: there is no note {which} \(1 is the first, -1 the last\)"):
+            entry.edit_note(which, "new text")
+        with pytest.raises(ValueError, match=f"there is no note {which} "):
+            entry.remove_note(which)
+    for which in ("2020-01-01T00:00:00.000+00:00", "", "1", True, 1.0, None):
+        with pytest.raises(ValueError, match=f"{entry.id} has no note"):
+            entry.remove_note(which)  # type: ignore[arg-type]
+        with pytest.raises(ValueError, match=f"{entry.id} has no note"):
+            entry.edit_note(which, "new text")  # type: ignore[arg-type]
+    for text in ("", "   "):
+        with pytest.raises(ValueError, match="empty: remove it"):
+            entry.edit_note(1, text)
+    gone = entry.note_list[1]
+    entry.remove_note(gone)
+    written = (folder / "journal.jsonl").read_bytes()
+    with pytest.raises(ValueError, match="has 1 note: there is no note 2 "):
+        entry.edit_note(2, "too late")
+    with pytest.raises(ValueError, match="has no note"):
+        entry.edit_note(gone, "too late")  # what was removed is not there to be edited
+    assert (folder / "journal.jsonl").read_bytes() == written and len(entry.journal) == 2
+
+    bare = new_draft(tmp_path, name="sealed without a note").seal(month(tmp_path))
+    with pytest.raises(ValueError, match="has 0 notes: there is no note 1 "):
+        bare.remove_note(1)
+    assert not (bare.folder / "journal.jsonl").exists()
+
+
 # --- several copies -----------------------------------------------------------------------
 
 
@@ -562,6 +718,35 @@ def test_every_annotated_copy_is_stamped_with_its_newest_event(folder: Path, mir
 
     single = Entry(folder).tag("only-here")
     assert folder.stat().st_mtime_ns == journal.stamp_ns(single.record, single.journal) != expected
+
+
+def test_a_new_name_and_changed_notes_reach_every_copy_under_one_stamp(folder: Path, mirror: Path) -> None:
+    entry = Entry(folder, mirrors=lambda: [mirror], author="Reviewer", host="LAB-PC")
+    steps: list[Callable[[], Entry]] = [
+        lambda: entry.rename("the good one"),
+        lambda: entry.note("first"),
+        lambda: entry.edit_note(-1, "first, said better"),
+        lambda: entry.edit_note(1, "tuned by hand, twice"),
+        lambda: entry.remove_note(2),
+        lambda: entry.rename("the good one"),  # the name it has: nothing is written, nothing moves
+    ]
+    stamps: list[int] = []
+    for step in steps:
+        step()
+        assert (mirror / "journal.jsonl").read_bytes() == (folder / "journal.jsonl").read_bytes()
+        assert folder.stat().st_mtime_ns == mirror.stat().st_mtime_ns == journal.stamp_ns(entry.record, entry.journal)
+        stamps.append(folder.stat().st_mtime_ns)
+    assert len(set(stamps)) == 5 and stamps[-1] == stamps[-2]
+    assert [action for event in entry.journal for action in event if action in journal.ACTIONS] == [
+        "name", "note", "revise", "revise", "retract",
+    ]  # fmt: skip
+    assert all((event["by"], event["host"]) == ("Reviewer", "LAB-PC") for event in entry.journal)
+
+    twin = Entry(mirror)
+    assert (twin.name, twin.notes, twin.note_list) == (entry.name, entry.notes, entry.note_list)
+    assert (twin.name, twin.notes) == ("the good one", "tuned by hand, twice")
+    assert (twin.record["name"], mirror.name) == ("test-device", folder.name)
+    assert twin.verify() == [] == entry.verify()
 
 
 def test_mirrors_are_only_asked_when_they_are_needed(folder: Path, mirror: Path) -> None:

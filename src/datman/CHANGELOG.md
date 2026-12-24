@@ -2,6 +2,30 @@
 
 What changed in each release of datman, newest first. A release is the git tag `v<version>`.
 
+## 0.3.0 (2026-12-23)
+
+- New command `datman gui`: a page in the browser for browsing, comparing and annotating every entry
+  on this computer. Search as you type, filter by project, tag, time and priority, open entries in
+  place, put several side by side, copy an ID, a path or the preview, and change one entry or many
+  at once, with undo. It follows what is saved and changed while it is open. It needs nothing
+  installed and is not loaded by `import datman`. README, "The GUI".
+  Drag an entry to the right edge to compare it, hold the mouse on one and move on to select
+  several, right click for the menu of an entry.
+- The name and the notes of an entry can now be changed, like its tags and priority: `entry.rename`,
+  `entry.edit_note`, `entry.remove_note`, `entry.restore_note`; `entry.note_list` gives the notes
+  one by one. The data, the metadata and the origin stay sealed. Every change is a line in the
+  journal, so the history stays, two computers merge, and nothing is lost: a removed note can be
+  brought back. The folder of a renamed entry keeps its name, and a search finds both names.
+- The same change to many entries: `dm.find(...).tag("x")`, `.untag`, `.star`, `.hide`,
+  `.set_priority`, `.note`; on the command line `datman batch`, which lists what it found and asks
+  before it changes anything.
+- New commands `datman rename ID NAME`, `datman note ID --edit N TEXT` and `datman note ID --remove N`.
+  `datman show` numbers the notes and tells the name an entry was sealed with.
+- `datman gallery` stays as the page to keep: a single file with a search box, a snapshot of a
+  search. Its previews are read from the entry folders, so it shows them on this computer only.
+- An older datman reads entries changed by this one. It shows the name they were sealed with and
+  the notes as first written: update every computer to see the same.
+
 ## 0.2.1 (2026-12-21)
 
 - `dirty` is now also true when the script or notebook that saved an entry is not in the commit:

@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, SupportsIndex, overload
 
 from . import display
 from ._util import clean_tags, dig, flatten, parse_time, to_jsonable
+from .errors import DatmanError
 
 if TYPE_CHECKING:  # for annotations only: nothing here needs more than the documented Entry members
     import pandas
@@ -96,8 +97,8 @@ def _checks(
 ) -> tuple[list[Check], dict[str, int]]:
     """One test per active filter, cheapest first, and the distances a fuzzy `text` test notes down (entry id -> distance).
 
-    Tests on the sealed record come before those on tags, notes and priority, which make an entry
-    read its journal. A callable `where` runs last: it is the caller's code and may open data files.
+    Tests on the sealed record come before those on the name, tags, notes and priority, which make
+    an entry read its journal. A callable `where` runs last: it is the caller's code and may open data files.
     """
     checks: list[Check] = []
     distances: dict[str, int] = {}
@@ -199,10 +200,24 @@ def _carries(entry: Entry, present: set[str], absent: set[str]) -> bool:
 
 
 def _searchable(entry: Entry) -> str:
-    """What the `text` filter looks at, caseless: the id, then name, project, author, tags, notes and metadata, one per line."""
+    """What the `text` filter looks at, caseless: the id, then name, project, author, tags, notes and metadata, one per line.
+
+    An entry keeps the text for as long as its name, tags and notes stay as they are: a program that
+    holds its entries, as the GUI does, puts it together once and not for every search.
+    """
+    state = entry._effective() if hasattr(entry, "_effective") else None
+    kept = getattr(entry, "_searched", None)
+    if kept is not None and state is not None and kept[0] is state:
+        return kept[1]
     fields = [entry.id, entry.name, entry.project, entry.author, *entry.tags, entry.notes]
+    sealed_as = str(entry.record.get("name", ""))
+    if sealed_as != entry.name:  # a renamed entry is still found by the name its folder carries
+        fields.append(sealed_as)
     fields += [f"{key}={value}" for key, value in display.meta_items(entry.meta)]
-    return "\n".join(fields).casefold()
+    text = "\n".join(fields).casefold()
+    if state is not None:
+        entry._searched = (state, text)
+    return text
 
 
 def _mentions(entry: Entry, words: Iterable[str]) -> bool:
@@ -331,6 +346,44 @@ class Entries(list["Entry"]):
 
     def _repr_html_(self) -> str:
         return display.entries_html(self)
+
+    # --- the same change to every entry ----------------------------------------------------
+
+    def tag(self, *tags: str) -> Entries:
+        """Add tags to every entry."""
+        return self._each(lambda entry: entry.tag(*tags))
+
+    def untag(self, *tags: str) -> Entries:
+        """Remove tags from every entry."""
+        return self._each(lambda entry: entry.untag(*tags))
+
+    def set_priority(self, level: int) -> Entries:
+        """Set the priority of every entry."""
+        return self._each(lambda entry: entry.set_priority(level))
+
+    def star(self) -> Entries:
+        """Mark every entry as important (priority 1)."""
+        return self.set_priority(1)
+
+    def hide(self) -> Entries:
+        """Mark every entry as abandoned (priority -1)."""
+        return self.set_priority(-1)
+
+    def note(self, text: str) -> Entries:
+        """Add the same note to every entry."""
+        return self._each(lambda entry: entry.note(text))
+
+    def _each(self, change: Callable[[Entry], Any]) -> Entries:
+        """Apply `change` to every entry; one that cannot be changed does not keep the others from it."""
+        failed: list[str] = []
+        for entry in self:
+            try:
+                change(entry)
+            except (DatmanError, OSError) as error:
+                failed.append(f"{entry.id}: {error}")
+        if failed:
+            raise DatmanError(f"{len(failed)} of {len(self)} entries were not changed:\n  " + "\n  ".join(failed))
+        return self
 
     def rows(self) -> list[dict[str, Any]]:
         """One flat dict per entry: the common fields plus a 'meta.<dotted path>' item per metadata value."""

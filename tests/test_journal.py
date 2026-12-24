@@ -99,9 +99,14 @@ def test_an_event_has_a_time_an_author_a_host_and_one_action() -> None:
 @pytest.mark.parametrize("action", journal.ACTIONS)
 def test_every_action_can_be_made(action: str) -> None:
     value = 1 if action == "priority" else "good"
-    made = make(action, value)
-    assert set(made) == {"at", "by", "host", action}
-    assert made[action] == value
+    made = make(action, (journal.SEALED_NOTE, value) if action == "revise" else value)
+    assert set(made) == {"at", "by", "host", action} | ({"text"} if action == "revise" else set())
+    assert made[action] == (journal.SEALED_NOTE if action == "revise" else value)
+
+
+def test_the_actions_are_the_documented_seven() -> None:
+    assert journal.ACTIONS == ("note", "tag", "untag", "priority", "name", "revise", "retract")
+    assert journal.SEALED_NOTE == "sealed"
 
 
 def test_a_note_is_stripped_and_keeps_its_inner_lines() -> None:
@@ -137,7 +142,54 @@ def test_a_priority_event_carries_a_whole_number() -> None:
             make("priority", value)
 
 
-@pytest.mark.parametrize("action", ["", "delete", "notes", "Note", "at", "by", "host"])
+def test_a_name_event_carries_the_name_on_one_line() -> None:
+    assert make("name", "a better name")["name"] == "a better name"
+    assert make("name", "  ring R3-C2,\n TE   sweep ")["name"] == "ring R3-C2, TE sweep"
+    assert make("name", "腔扫描 ★")["name"] == "腔扫描 ★"
+    for value in ("", "   ", "\n\t", None, 5, ["a name"]):
+        with pytest.raises(ValueError, match="name"):
+            make("name", value)
+
+
+def test_a_revise_event_names_the_note_and_carries_its_new_text() -> None:
+    added = event("note", "first wording", 1)
+    made = make("revise", (added["at"], "  second wording\nwith δ two lines \n"))
+    assert list(made) == ["at", "by", "host", "revise", "text"]
+    assert (made["revise"], made["text"]) == (added["at"], "second wording\nwith δ two lines")
+    assert make("revise", [journal.SEALED_NOTE, "as a list"])["revise"] == "sealed"
+    assert json.loads(json.dumps(made)) == made
+    for text in ("", "   ", "\n\t "):
+        with pytest.raises(ValueError, match="empty"):
+            make("revise", (added["at"], text))
+    for note in ("", None, 1, parse_time(added["at"])):
+        with pytest.raises(ValueError, match="a note is named"):
+            make("revise", (note, "text"))
+    for value in ((), ("sealed",), ("sealed", "text", "more")):
+        with pytest.raises(ValueError):
+            make("revise", value)
+
+
+def test_a_retract_event_names_the_note() -> None:
+    added = event("note", "said too soon", 1)
+    made = make("retract", added["at"])
+    assert list(made) == ["at", "by", "host", "retract"]
+    assert made["retract"] == added["at"]
+    assert make("retract", journal.SEALED_NOTE)["retract"] == "sealed"
+    for note in ("", None, 1, ["sealed"], parse_time(added["at"])):
+        with pytest.raises(ValueError, match="a note is named"):
+            make("retract", note)
+
+
+def test_a_reader_that_knows_only_the_first_four_actions_skips_the_newer_ones() -> None:
+    """datman before 0.3 looks for these keys and nothing else: it must find none of them in the newer events."""
+    known_before = {"note", "tag", "untag", "priority"}
+    newer = [make("name", "a better name"), make("revise", (journal.SEALED_NOTE, "said better")), make("retract", "sealed")]
+    for made in newer:
+        assert not known_before & set(made), made
+    assert {action for made in newer for action in set(made) - {"at", "by", "host", "text"}} == set(journal.ACTIONS) - known_before
+
+
+@pytest.mark.parametrize("action", ["", "delete", "notes", "Note", "at", "by", "host", "rename", "text", "edit"])
 def test_unknown_actions_are_refused(action: str) -> None:
     with pytest.raises(ValueError, match="unknown journal action"):
         make(action, "x")
@@ -414,11 +466,13 @@ def test_fold_without_events_is_the_sealed_record() -> None:
     state = journal.fold(record(tags=["manual", "b", "a"], priority=2, notes="tuned by hand"))
     assert state.tags == ("a", "b", "manual")
     assert state.priority == 2
-    assert state.notes == (journal.Note(parse_time(CREATED), "Ruiheng Yin", "tuned by hand"),)
+    assert state.notes == (journal.Note(parse_time(CREATED), "Ruiheng Yin", "tuned by hand", "sealed", None),)
+    assert state.name == ""  # this record carries none
+    assert journal.fold(record(name="test device")).name == "test device"
 
 
 def test_fold_of_a_record_with_nothing_in_it() -> None:
-    assert journal.fold({"created": CREATED}) == journal.State((), (), 0)
+    assert journal.fold({"created": CREATED}) == journal.State((), (), 0, "")
     assert journal.fold(record(tags=None, priority=None, notes=None)) == journal.State((), (), 0)
     assert journal.fold(record(tags=[], notes=""), []) == journal.State((), (), 0)
 
@@ -472,12 +526,127 @@ def test_the_last_priority_wins() -> None:
 
 def test_the_actions_do_not_disturb_each_other() -> None:
     events = [event("priority", 1, 1), event("tag", "good", 2), event("note", "fine", 3), event("untag", "manual", 4)]
-    state = journal.fold(record(notes="sealed"), events)
+    events += [event("name", "a better name", 5), event("revise", (events[2]["at"], "fine indeed"), 6)]
+    state = journal.fold(record(notes="as sealed", name="test device"), events)
     assert state == journal.State(
         ("good",),
-        (journal.Note(parse_time(CREATED), "Ruiheng Yin", "sealed"), journal.Note(parse_time(events[2]["at"]), "Ruiheng Yin", "fine")),
+        (
+            journal.Note(parse_time(CREATED), "Ruiheng Yin", "as sealed", "sealed"),
+            journal.Note(parse_time(events[2]["at"]), "Ruiheng Yin", "fine indeed", events[2]["at"], parse_time(events[5]["at"])),
+        ),
         1,
+        "a better name",
     )
+
+
+def test_the_last_name_wins() -> None:
+    events = [event("name", "second try", 1), event("name", "the good one", 3), event("name", "third try", 2)]
+    assert journal.fold(record(name="test device"), events).name == "the good one"
+    assert journal.fold(record(name="test device"), reversed(events)).name == "the good one"  # the order in the file is irrelevant
+    assert journal.fold(record(name="test device"), events[:1]).name == "second try"
+    assert journal.fold(record(name="test device"), [event("tag", "good", 1)]).name == "test device"
+    back = [*events, event("name", "test device", 4)]
+    assert journal.fold(record(name="test device"), back).name == "test device"  # renamed back: an event like any other
+    assert journal.fold(record(), events).name == "the good one"  # a record without a name can be given one
+
+
+def test_a_revised_note_keeps_its_place_and_says_when_it_was_edited() -> None:
+    first, second = event("note", "first wording", 1, by="Someone Else"), event("note", "left alone", 2)
+    revisions = [event("revise", (first["at"], "third wording"), 5), event("revise", (first["at"], "second wording"), 3)]
+    state = journal.fold(record(notes="as sealed"), [second, *revisions, first])
+    assert [note.text for note in state.notes] == ["as sealed", "third wording", "left alone"]  # the latest revision wins
+    assert state.notes[1] == journal.Note(
+        parse_time(first["at"]), "Someone Else", "third wording", first["at"], parse_time(revisions[0]["at"])
+    )
+    assert [note.edited for note in state.notes] == [None, parse_time(revisions[0]["at"]), None]
+    assert [note.id for note in state.notes] == ["sealed", first["at"], second["at"]]
+
+
+def test_the_sealed_note_is_revised_and_retracted_by_its_own_name() -> None:
+    revise, retract = event("revise", ("sealed", "said better"), 1), event("retract", "sealed", 2)
+    (revised,) = journal.fold(record(notes="as sealed"), [revise]).notes
+    assert revised == journal.Note(parse_time(CREATED), "Ruiheng Yin", "said better", "sealed", parse_time(revise["at"]))
+    assert journal.fold(record(notes="as sealed"), [revise, retract]).notes == ()
+    assert journal.fold(record(notes="as sealed"), [retract]).notes == ()
+    assert journal.fold(record(notes=""), [revise, retract]).notes == ()  # sealed without a note: there is none to name
+
+
+def test_a_revision_whose_clock_ran_behind_still_finds_its_note() -> None:
+    added = event("note", "written on a computer whose clock is right", 30)
+    revise = event("revise", (added["at"], "revised on one whose clock is half an hour slow"), 5)
+    assert journal.event_time(revise) < journal.event_time(added)
+    for events in ([added, revise], [revise, added]):
+        (note,) = journal.fold(record(), events).notes
+        assert note.text == "revised on one whose clock is half an hour slow"
+        assert (note.at, note.edited) == (parse_time(added["at"]), parse_time(revise["at"]))
+    retract = event("retract", added["at"], 6)
+    assert journal.fold(record(), [retract, added]).notes == ()  # and so does a retraction
+
+
+def test_a_retracted_note_is_gone_and_a_later_revision_brings_it_back() -> None:
+    kept, dropped = event("note", "kept", 1), event("note", "dropped", 2)
+    retract = event("retract", dropped["at"], 3)
+    assert [note.text for note in journal.fold(record(notes="as sealed"), [kept, dropped, retract]).notes] == ["as sealed", "kept"]
+    assert len(journal.fold(record(), [kept, dropped, retract, dict(retract), event("retract", dropped["at"], 4)]).notes) == 1
+
+    revise = event("revise", (dropped["at"], "said again, and better"), 5)
+    restored = journal.fold(record(), [kept, dropped, retract, revise]).notes
+    assert [note.text for note in restored] == ["kept", "said again, and better"]  # back in its old place
+    assert restored[1].edited == parse_time(revise["at"])
+
+    earlier = event("revise", (dropped["at"], "revised before it was dropped"), 2.5)
+    assert [note.text for note in journal.fold(record(), [kept, dropped, retract, earlier]).notes] == ["kept"]  # time order decides
+    again = event("retract", dropped["at"], 6)
+    assert [note.text for note in journal.fold(record(), [kept, dropped, retract, revise, again]).notes] == ["kept"]
+
+
+def test_a_revision_or_retraction_of_a_note_that_is_not_there_changes_nothing() -> None:
+    added = event("note", "the only note", 1)
+    expected = journal.fold(record(notes="as sealed"), [added])
+    strays = [
+        event("revise", ("2020-01-01T00:00:00.000+00:00", "of a note that never came"), 2),
+        event("retract", "2020-01-01T00:00:00.000+00:00", 3),
+        event("revise", (added["at"] + "'", "of a twin that is not there"), 4),
+        event("retract", added["at"].replace("-07:00", "-06:00"), 5),  # the name is the text of "at", not the instant
+        event("retract", "SEALED", 6),
+    ]
+    assert journal.fold(record(notes="as sealed"), [added, *strays]) == expected
+    assert journal.fold(record(notes="as sealed"), strays) == journal.fold(record(notes="as sealed"))
+
+
+def test_two_notes_of_the_same_moment_are_told_apart() -> None:
+    first, second = event("note", "from the lab", 1, by="Ada"), event("note", "from the laptop", 1, by="Grace")
+    assert first["at"] == second["at"]
+    state = journal.fold(record(), [second, first])
+    assert [note.text for note in state.notes] == ["from the lab", "from the laptop"]  # ties: the order of `merge_events`
+    assert [note.id for note in state.notes] == [first["at"], first["at"] + "'"]
+    assert journal.fold(record(), [first, second]) == state
+
+    revise, retract = event("revise", (state.notes[1].id, "from the laptop, revised"), 2), event("retract", state.notes[0].id, 3)
+    assert [note.text for note in journal.fold(record(), [first, second, revise]).notes] == ["from the lab", "from the laptop, revised"]
+    assert [note.text for note in journal.fold(record(), [first, second, revise, retract]).notes] == ["from the laptop, revised"]
+    third = event("note", "and a third", 1, by="Hedy")
+    assert len({note.id for note in journal.fold(record(), [first, second, third]).notes}) == 3
+
+
+def test_names_and_notes_are_changed_in_time_order_whatever_the_order_in_the_file() -> None:
+    note = event("note", "first wording", 1)
+    events = [
+        note,
+        event("name", "second name", 2),
+        event("revise", (note["at"], "second wording"), 3),
+        event("retract", "sealed", 4),
+        event("name", "third name", 5),
+        event("revise", ("sealed", "the sealed note, back and revised"), 6),
+        event("revise", (note["at"], "third wording"), 7),
+    ]
+    expected = journal.fold(record(notes="as sealed", name="first name"), events)
+    assert (expected.name, [note.text for note in expected.notes]) == (
+        "third name",
+        ["the sealed note, back and revised", "third wording"],
+    )
+    for shuffled in itertools.islice(itertools.permutations(events), 0, None, 97):
+        assert journal.fold(record(notes="as sealed", name="first name"), shuffled) == expected
 
 
 GARBAGE: list[Event] = [
@@ -502,6 +671,19 @@ GARBAGE: list[Event] = [
     {"at": None, "by": None, "host": None},
     {"at": 12345, "Note": "wrong case"},
     {"at": "0001-01-01T00:00:00", "colour": "red"},
+    {"at": "2026-12-18T10:00:00.000-07:00", "name": 5},
+    {"at": "2026-12-18T10:00:00.000-07:00", "name": ["another name"]},
+    {"at": "2026-12-18T10:00:00.000-07:00", "name": ""},
+    {"at": "2026-12-18T10:00:00.000-07:00", "name": " \n "},
+    {"at": "2026-12-18T10:00:00.000-07:00", "revise": "sealed"},
+    {"at": "2026-12-18T10:00:00.000-07:00", "revise": "sealed", "text": 5},
+    {"at": "2026-12-18T10:00:00.000-07:00", "revise": "sealed", "text": None},
+    {"at": "2026-12-18T10:00:00.000-07:00", "revise": 5, "text": "of no note"},
+    {"at": "2026-12-18T10:00:00.000-07:00", "revise": "no such note", "text": "of no note"},
+    {"at": "2026-12-18T10:00:00.000-07:00", "text": "of no note"},
+    {"at": "2026-12-18T10:00:00.000-07:00", "retract": 5},
+    {"at": "2026-12-18T10:00:00.000-07:00", "retract": ["sealed"]},
+    {"at": "2026-12-18T10:00:00.000-07:00", "retract": "no such note"},
 ]
 
 
@@ -532,7 +714,7 @@ def test_an_event_without_a_readable_time_still_counts_and_comes_first() -> None
     state = journal.fold(record(tags=[]), events)
     assert state.tags == ()
     assert state.priority == 1
-    assert state.notes == (journal.Note(parse_time(CREATED), "Someone", "undated"),)
+    assert state.notes == (journal.Note(parse_time(CREATED), "Someone", "undated", "garbage"),)  # named by what stands for its time
 
 
 def test_fold_leaves_its_arguments_alone_and_returns_something_fixed() -> None:
@@ -735,6 +917,21 @@ def test_two_copies_annotated_apart_end_up_in_the_same_state(tmp_path: Path) -> 
     assert here.priority == 1
     assert [note.text for note in here.notes] == ["written while offline"]
     assert folder_time(local) == folder_time(remote)
+
+
+def test_two_copies_renamed_and_revised_apart_end_up_in_the_same_state(tmp_path: Path) -> None:
+    added = event("note", "first wording", 0)
+    local, remote = copies(tmp_path, [added], [added])
+    journal.append_event(local, event("name", "named on the laptop", 1))
+    journal.append_event(local, event("revise", (added["at"], "second wording"), 3))
+    journal.append_event(remote, event("retract", added["at"], 2, by="Someone Else"))
+    journal.append_event(remote, event("name", "named in the lab", 4, by="Someone Else"))
+    assert journal.reconcile([local, remote]) is True
+    here, there = (journal.fold(record(name="as sealed"), journal.read_events(folder)) for folder in (local, remote))
+    assert here == there
+    assert here.name == "named in the lab"  # the later of the two
+    assert [note.text for note in here.notes] == ["second wording"]  # revised after it was retracted: it is back
+    assert folder_time(local) == folder_time(remote) == stamp_of(*journal.read_events(local))
 
 
 def test_several_events_are_appended_in_one_write(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

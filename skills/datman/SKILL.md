@@ -4,7 +4,8 @@ description: >-
   Save, find, read and annotate research data with datman, the data manager of this user's projects
   (`import datman as dm`, the `datman` command). Use when a project imports datman or has a
   datman.toml, when code saves or loads measurement or simulation data, when the user talks about
-  data entries, tags, notes, stars, previews, syncing to the network drive, or analysing saved data.
+  data entries, tags, notes, stars, previews, renaming or grouping entries, the datman GUI, syncing
+  to the network drive, or analysing saved data.
 ---
 
 # datman
@@ -34,13 +35,18 @@ not installed, ask before installing it with `pip install git+https://github.com
 
 1. Never change anything in the data folders by hand or with shell commands: no writing, renaming,
    moving or deleting below the local or remote data folder (`datman status` names both).
-2. Whatever comes later goes through datman: `entry.note(text)`, `entry.tag(...)`,
-   `entry.untag(...)`, `entry.star()`, `entry.set_priority(n)`, and `entry.hide()` for a failed
-   run. datman has no delete, on purpose.
+2. Whatever comes later goes through datman. The name, tags, notes and priority of an entry can be
+   changed: `entry.rename(name)`, `entry.tag(...)`, `entry.untag(...)`, `entry.note(text)`,
+   `entry.edit_note(n, text)`, `entry.remove_note(n)`, `entry.star()`, `entry.set_priority(n)`, and
+   `entry.hide()` for a failed run. The data and the metadata cannot: a wrong value in `meta` is put
+   right in a note. datman has no delete, on purpose.
 3. Do not run code that saves into the user's real data folders unless the user asked for that run.
    To try or test code, use a throw-away data folder (below).
 4. Do not run `datman setup` or edit `~/.datman/config.toml` unless asked: it is the configuration of
    the computer.
+5. Before changing many entries at once (`dm.find(...).tag(...)`, `.hide()`, ..., or `datman batch`),
+   show the user which entries the filter finds and how many, and change them when they agree.
+   `datman batch` lists them and asks by itself; do not pass `-y` on your own.
 
 A throw-away data folder, in a test or a trial script:
 
@@ -81,6 +87,9 @@ run `datman setup --local SCRATCH/data --no-remote --author test` in that shell 
   other library, and `entry.meta`, `entry.notes`, `entry.files`, `entry.source` and
   `entry.environment` hold the rest.
 - In a terminal: `datman ls`, `datman ls -A` for every project, `datman show ID`.
+- `datman gui` is the user's page for browsing, comparing and annotating entries in the browser.
+  Suggest it when they want to look through data, compare runs or tag many entries by eye. Do not
+  start it yourself unless asked: it runs until it is stopped and opens a browser window.
 
 ## Analysis
 
@@ -94,7 +103,7 @@ rewritten, to try another method. A result entry:
   after saving it);
 - leaves a pointer on the raw entry: `raw.note(...)`.
 
-Section 13 of the tutorial shows all of it.
+Section 14 of the tutorial shows all of it.
 
 ## Command lines for the user
 

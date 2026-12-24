@@ -1,15 +1,25 @@
-"""The journal of an entry: notes, tag changes and priority changes added after sealing.
+"""The journal of an entry: what was changed about it after sealing.
 
-`journal.jsonl` holds one JSON object per line and is only ever appended to. Each event carries
-exactly one action:
+The data, the metadata and the origin of an entry are sealed. Its name, tags, notes and priority are
+judgements, and they can be changed at any time. `journal.jsonl` records each change as one JSON
+object per line and is only ever appended to. Each event carries exactly one action:
 
     {"at": "2026-12-18T10:12:00.123-07:00", "by": "Ruiheng Yin", "host": "XIAOXIN", "note": "text"}
     {"at": ..., "by": ..., "host": ..., "tag": "good"}
     {"at": ..., "by": ..., "host": ..., "untag": "todo"}
     {"at": ..., "by": ..., "host": ..., "priority": 1}
+    {"at": ..., "by": ..., "host": ..., "name": "a better name"}
+    {"at": ..., "by": ..., "host": ..., "revise": NOTE, "text": "the note as it reads now"}
+    {"at": ..., "by": ..., "host": ..., "retract": NOTE}
+
+NOTE names a note: the "at" of the event that added it, or "sealed" for the note the entry was sealed
+with. A revised note that had been retracted is back; a revision that leaves the text as it is does
+nothing else.
 
 The state of an entry is its sealed record with the events applied in time order, so two copies of
 an entry are reconciled by taking the union of their events: nothing is ever overwritten or lost.
+A reader that does not know an action skips the event: datman before 0.3 shows the sealed name and
+the notes as they were first written.
 """
 
 from __future__ import annotations
@@ -28,6 +38,7 @@ from ._util import (
     JOURNAL_FILE,
     append_line,
     canonical_json,
+    clean_name,
     clean_priority,
     clean_tags,
     iso,
@@ -37,7 +48,8 @@ from ._util import (
     write_atomic,
 )
 
-ACTIONS = ("note", "tag", "untag", "priority")
+ACTIONS = ("note", "tag", "untag", "priority", "name", "revise", "retract")
+SEALED_NOTE = "sealed"  # names the note an entry was sealed with
 
 Event = dict[str, Any]
 
@@ -52,6 +64,8 @@ class Note(NamedTuple):
     at: datetime
     by: str
     text: str
+    id: str = ""  # what `revise` and `retract` name it by
+    edited: datetime | None = None  # when the text was last revised
 
 
 @dataclass(frozen=True)
@@ -61,11 +75,17 @@ class State:
     tags: tuple[str, ...]
     notes: tuple[Note, ...]
     priority: int
+    name: str = ""
+    removed: tuple[Note, ...] = ()  # the notes that were taken away, as they last read
 
 
 def make_event(action: str, value: Any, *, by: str, host: str, at: datetime | None = None) -> Event:
-    """Build one validated journal event. Events made by one process get strictly increasing times."""
+    """Build one validated journal event. Events made by one process get strictly increasing times.
+
+    The value of "revise" is the pair (note, text).
+    """
     global _last_issued
+    extra: dict[str, Any] = {}
     if action == "note":
         value = str(value).strip()
         if not value:
@@ -77,6 +97,17 @@ def make_event(action: str, value: Any, *, by: str, host: str, at: datetime | No
         value = tags[0]
     elif action == "priority":
         value = clean_priority(value)
+    elif action == "name":
+        value = clean_name(value)
+    elif action == "revise":
+        if not isinstance(value, (tuple, list)) or len(value) != 2:
+            raise ValueError(f"revising a note takes the pair (note, text), got {value!r}")
+        note, text = _note_name(value[0]), str(value[1]).strip()
+        if not text:
+            raise ValueError("a note cannot be empty: remove it instead")
+        extra, value = {"text": text}, note
+    elif action == "retract":
+        value = _note_name(value)
     else:
         raise ValueError(f"unknown journal action {action!r}; expected one of {ACTIONS}")
     if at is None:
@@ -85,7 +116,13 @@ def make_event(action: str, value: Any, *, by: str, host: str, at: datetime | No
         if _last_issued is not None and at <= _last_issued:
             at = _last_issued + timedelta(milliseconds=1)
         _last_issued = at
-    return {"at": iso(at, "milliseconds"), "by": by, "host": host, action: value}
+    return {"at": iso(at, "milliseconds"), "by": by, "host": host, action: value, **extra}
+
+
+def _note_name(value: Any) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"a note is named by the time it was added or by {SEALED_NOTE!r}, got {value!r}")
+    return value
 
 
 def event_time(event: Mapping[str, Any]) -> float:
@@ -141,24 +178,45 @@ def fold(record: Mapping[str, Any], events: Iterable[Mapping[str, Any]] = ()) ->
     """Apply journal events to a sealed record."""
     tags = set(record.get("tags") or ())
     priority = int(record.get("priority") or 0)
+    name = str(record.get("name", ""))
     created = parse_time(record["created"])
-    notes: list[Note] = []
+    notes: dict[str, Note] = {}
     if record.get("notes"):
-        notes.append(Note(created, str(record.get("author", "")), str(record["notes"])))
-    for event in merge_events(events):
+        notes[SEALED_NOTE] = Note(created, str(record.get("author", "")), str(record["notes"]), SEALED_NOTE)
+    events = merge_events(events)
+
+    def moment(event: Mapping[str, Any]) -> datetime:
+        try:
+            return parse_time(event["at"])
+        except _UNREADABLE_TIME:
+            return created
+
+    for event in events:  # the notes first: a clock that runs behind must not hide one from its revision
         if isinstance(event.get("note"), str):
-            try:
-                at = parse_time(event["at"])
-            except _UNREADABLE_TIME:
-                at = created
-            notes.append(Note(at, str(event.get("by", "")), event["note"]))
-        elif isinstance(event.get("tag"), str):
+            ident = str(event.get("at", ""))
+            while ident in notes:  # two notes of the same millisecond
+                ident += "'"
+            notes[ident] = Note(moment(event), str(event.get("by", "")), event["note"], ident)
+    gone: set[str] = set()
+    for event in events:
+        if isinstance(event.get("tag"), str):
             tags.add(event["tag"])
         elif isinstance(event.get("untag"), str):
             tags.discard(event["untag"])
         elif isinstance(event.get("priority"), int) and not isinstance(event.get("priority"), bool):
             priority = event["priority"]
-    return State(tuple(sorted(tags)), tuple(notes), priority)
+        elif isinstance(event.get("name"), str) and event["name"].strip():
+            name = event["name"]
+        elif isinstance(event.get("revise"), str) and isinstance(event.get("text"), str):
+            if event["revise"] in notes:
+                if notes[event["revise"]].text != event["text"]:
+                    notes[event["revise"]] = notes[event["revise"]]._replace(text=event["text"], edited=moment(event))
+                gone.discard(event["revise"])
+        elif isinstance(event.get("retract"), str):
+            if event["retract"] in notes:
+                gone.add(event["retract"])
+    kept = tuple(note for ident, note in notes.items() if ident not in gone)
+    return State(tuple(sorted(tags)), kept, priority, name, tuple(notes[ident] for ident in notes if ident in gone))
 
 
 def stamp_time(record: Mapping[str, Any], events: Iterable[Mapping[str, Any]] = ()) -> int:

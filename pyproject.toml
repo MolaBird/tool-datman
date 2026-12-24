@@ -20,7 +20,7 @@ datman = "datman.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-datman = ["CHANGELOG.md"]
+datman = ["CHANGELOG.md", "gui/static/*"]
 
 [tool.setuptools.dynamic]
 version = { attr = "datman.__version__" }

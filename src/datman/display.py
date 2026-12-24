@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any
 from unicodedata import east_asian_width
 
 from ._util import flatten, human_size, shown
+from .journal import SEALED_NOTE
 
 if TYPE_CHECKING:  # for annotations only: nothing here needs more than the documented Entry members
     from .entry import Entry
@@ -150,12 +151,36 @@ def entry_line(entry: Entry) -> str:
     return "  ".join(part for part in parts if part)
 
 
+def _numbered_notes(entry: Entry) -> list[str]:
+    """One block per note, numbered as `datman note ID --edit N` and `--remove N` count them.
+
+    A note reads as in `Entry.notes`: the sealed one bare, a later one after `[when author]`; a note
+    whose text was replaced also says when.
+    """
+    notes = entry.note_list
+    width = len(str(len(notes)))
+    lines: list[str] = []
+    for number, note in enumerate(notes, start=1):
+        about = [] if note.id == SEALED_NOTE else [f"{_when(note.at)} {note.by}"]
+        if note.edited:
+            about.append(f"edited {_when(note.edited)}")
+        text = (f"[{', '.join(about)}] " if about else "") + note.text
+        for index, line in enumerate(text.splitlines() or [""]):
+            margin = "" if index else str(number)
+            lines.append(f"  {margin:>{width}}  {line}".rstrip())
+        lines.append("")
+    return lines[:-1]
+
+
 def entry_text(entry: Entry) -> str:
     """Full plain-text description of one entry: what `datman show` prints."""
     marker, name, files = _marker(entry.priority), _one_line(entry.name), _file_sizes(entry)
     title = f"{marker} {name}" if entry.priority > 0 else f"{name} (hidden)" if entry.priority < 0 else name
+    sealed_as = entry.record.get("name")  # the name of the folder: worth a line once the entry goes by another
+    renamed = isinstance(sealed_as, str) and _one_line(sealed_as) not in ("", name)
     facts = [
         ("id", entry.id),
+        *([("sealed as", _one_line(sealed_as))] if renamed else []),
         ("project", entry.project),
         ("created", entry.created.isoformat(sep=" ", timespec="seconds")),
         ("author", f"{entry.author}@{entry.host}"),
@@ -167,7 +192,7 @@ def entry_text(entry: Entry) -> str:
     ]
     sections = {
         "files": _aligned(files),
-        "notes": [f"  {line}".rstrip() for line in entry.notes.strip().splitlines()],
+        "notes": _numbered_notes(entry),
         "metadata": [f"  {key} = {_short(value)}" for key, value in meta_items(entry.meta)],
         "source": _aligned(_source_items(entry, _SOURCE_KEYS)),
     }

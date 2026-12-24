@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from datman import display, query
+from datman.errors import DatmanError
 from datman.query import COLUMNS, Entries, matches, select
 
 
@@ -140,6 +141,19 @@ def test_text(text: Any, expected: list[FakeEntry]) -> None:
 
 def test_text_does_not_look_at_the_host() -> None:
     assert select(ALL, text="cryo") == []
+
+
+def test_text_finds_a_renamed_entry_by_the_name_it_has_and_by_the_one_it_was_sealed_with() -> None:
+    renamed = make("2026-12-20 10:00:00", "f6f6", name="Ring R3-C2, the good one", record={"name": "Zeeman sweep"})
+    entries = [*ALL, renamed]
+    assert select(entries, text="the good one") == [renamed]
+    assert select(entries, text="zeeman") == [renamed] == select(entries, text="ZEEMAN SWEEP good")
+    assert select(entries, text="zeeman ring") == [renamed]  # the words may sit in either name
+    assert select(entries, text="zeman", fuzzy=True) == [renamed] and select(entries, text="zeman") == []
+    assert select(entries, name="good one") == [renamed] and select(entries, name="zeeman") == []  # `name` is the name it has
+    assert query._searchable(FINE).count("cavity scan fine") == 1  # an entry that was never renamed is not listed twice
+    same = make("2026-12-20 10:00:00", "g7g7", name="Zeeman sweep", record={"name": "Zeeman sweep"})
+    assert query._searchable(same).count("zeeman sweep") == 1
 
 
 @pytest.mark.parametrize(
@@ -519,6 +533,117 @@ def test_repr_html_is_the_notebook_gallery() -> None:
     found = select(ALL)
     assert found._repr_html_() == display.entries_html(found)
     assert "no entries" in Entries()._repr_html_()
+
+
+@dataclass
+class Annotated(FakeEntry):
+    """A stand-in that notes down what it is asked to change, or refuses it."""
+
+    refusal: Exception | None = None
+    asked: list[tuple[Any, ...]] = field(default_factory=list)
+
+    def _take(self, *change: Any) -> Annotated:
+        if self.refusal is not None:
+            raise self.refusal
+        self.asked.append(change)
+        return self
+
+    def tag(self, *tags: str) -> Annotated:
+        return self._take("tag", *tags)
+
+    def untag(self, *tags: str) -> Annotated:
+        return self._take("untag", *tags)
+
+    def set_priority(self, level: int) -> Annotated:
+        return self._take("priority", level)
+
+    def note(self, text: str) -> Annotated:
+        return self._take("note", text)
+
+
+def annotated(count: int = 3) -> Entries:
+    created = datetime(2026, 12, 16, 10, 0, 0).astimezone()
+    return Entries(Annotated(id=f"20261216-10000{number}-aaaa", created=created) for number in range(count))
+
+
+def test_a_change_to_entries_is_made_to_every_one_of_them() -> None:
+    found = annotated()
+    assert found.tag("good", "checked") is found
+    assert found.untag("todo") is found
+    assert found.set_priority(2) is found
+    assert found.star() is found and found.hide() is found
+    assert found.note("all three look alike") is found
+    for entry in found:
+        assert entry.asked == [
+            ("tag", "good", "checked"),
+            ("untag", "todo"),
+            ("priority", 2),
+            ("priority", 1),
+            ("priority", -1),
+            ("note", "all three look alike"),
+        ]
+    assert type(found.tag("x")) is Entries and Entries().tag("x") == [] == Entries().hide()
+
+
+def test_a_change_goes_on_past_the_entries_that_refuse_it_and_then_names_them() -> None:
+    found = annotated(4)
+    found[1].refusal = DatmanError("no copy is writable")
+    found[3].refusal = PermissionError(13, "the share is read-only")
+    with pytest.raises(DatmanError) as failure:
+        found.tag("good")
+    lines = str(failure.value).splitlines()
+    assert lines[0] == "2 of 4 entries were not changed:"
+    assert lines[1] == f"  {found[1].id}: no copy is writable"
+    assert lines[2].startswith(f"  {found[3].id}: ") and "the share is read-only" in lines[2] and len(lines) == 3
+    assert [entry.asked for entry in found] == [[("tag", "good")], [], [("tag", "good")], []]  # the others were changed
+    with pytest.raises(DatmanError, match="2 of 4 entries were not changed"):
+        found.hide()
+    assert found[0].asked == found[2].asked == [("tag", "good"), ("priority", -1)]
+
+
+def test_a_value_that_no_entry_takes_stops_a_change_at_the_first() -> None:
+    found = annotated()
+    found[0].refusal = ValueError("a note cannot be empty")
+    with pytest.raises(ValueError, match="empty"):
+        found.note("  ")
+    assert [entry.asked for entry in found] == [[], [], []]
+
+
+def test_a_change_to_real_entries_reaches_their_journals(store: Any, tmp_path: Path) -> None:
+    for name in ("first scan", "second scan", "dark count"):
+        store.save(name, {"scan.csv": "x,y\n1,2\n"}, tags="todo")
+    scans = store.find("scan")
+    assert len(scans) == 2
+
+    scans.tag("good", "checked").untag("todo").star().note("both look alike")
+
+    for entry in store.find(hidden=True):
+        changed = entry.name != "dark count"
+        assert entry.tags == (("checked", "good") if changed else ("todo",))
+        assert entry.priority == (1 if changed else 0)
+        assert entry.notes.endswith("] both look alike") == changed
+        twin = tmp_path / "remote" / entry.folder.relative_to(tmp_path / "local")
+        assert (twin / "journal.jsonl").is_file() == changed
+        assert not changed or (twin / "journal.jsonl").read_bytes() == (entry.folder / "journal.jsonl").read_bytes()
+    assert sorted(entry.name for entry in store.find(tags="good").hide()) == ["first scan", "second scan"]
+    assert store.find() == store.find("dark") and len(store.find(hidden=True)) == 3
+    with pytest.raises(ValueError):
+        store.find(hidden=True).tag()  # nothing to add: refused before any entry is touched
+    with pytest.raises(ValueError, match="empty"):
+        store.find(hidden=True).note(" ")
+    assert [len(entry.journal) for entry in store.find(hidden=True)] == [0, 6, 6]
+
+
+def test_a_renamed_entry_is_found_under_both_of_its_names(store: Any) -> None:
+    entry = store.save("Zeeman sweep", {"scan.csv": "x,y\n1,2\n"})
+    other = store.save("dark count", {"scan.csv": "x,y\n1,2\n"})
+    entry.rename("ring R3-C2, the good one")
+    assert store.find("good one") == [entry] == store.find("zeeman") == store.find("zeman", fuzzy=True)
+    assert store.find("good one")[0].name == "ring R3-C2, the good one"
+    assert store.find(name="good one") == [entry] and store.find(name="zeeman") == []
+    assert store.find("dark") == [other] and store.get(entry.id).name == "ring R3-C2, the good one"
+    assert "ring R3-C2, the good one" in repr(store.find()) and "Zeeman" not in repr(store.find())
+    assert {row["id"]: row["name"] for row in store.find().rows()}[entry.id] == "ring R3-C2, the good one"
 
 
 def test_rows_are_flat_dicts() -> None:

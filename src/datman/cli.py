@@ -1,7 +1,8 @@
 """The `datman` command: a thin layer over the functions of the `datman` package.
 
     datman setup                 once per computer: where the data lives and who you are
-    datman ls cavity -t good     find entries; show, open, note, tag, star and hide work on one
+    datman ls cavity -t good     find entries; show, open, note, rename, tag, star and hide work on one
+    datman batch -t todo --hide  the same change to every entry that is found
     datman sync                  catch up with the remote after working offline
 """
 
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import updates
-from ._util import human_size, parse_time, shown, walk_files, whoami
+from ._util import clean_tags, human_size, parse_time, shown, walk_files, whoami
 from .errors import AmbiguousId, ConfigError, DatmanError, DatmanWarning, EntryNotFound
 
 if TYPE_CHECKING:
@@ -30,6 +31,7 @@ if TYPE_CHECKING:
 
 REPOSITORY = f"git+{updates.UPSTREAM}"
 OVERRIDES = ("DATMAN_LOCAL", "DATMAN_REMOTE", "DATMAN_AUTHOR", "DATMAN_PROJECT")
+BATCH_SHOWN = 10  # entries that `datman batch` lists before it asks
 
 Command = Callable[[argparse.Namespace], int]
 
@@ -40,14 +42,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     try:
         args = parser.parse_args(argv)
-    except SystemExit as stop:  # argparse has printed the help, the version, or what is wrong with the arguments
-        return stop.code if isinstance(stop.code, int) else int(stop.code is not None)
-    if not hasattr(args, "run"):
-        parser.print_help()
-        return 0
-    try:
+        if not hasattr(args, "run"):
+            parser.print_help()
+            return 0
         with _plain_warnings():
             return args.run(args)
+    except SystemExit as stop:  # argparse has printed the help, the version, or what is wrong with the arguments
+        return stop.code if isinstance(stop.code, int) else int(stop.code is not None)
     except DatmanError as error:
         print(f"datman: {error}", file=sys.stderr)
         return 1
@@ -72,7 +73,7 @@ def _parser() -> argparse.ArgumentParser:
 
     def command(name: str, run: Command, summary: str) -> argparse.ArgumentParser:
         sub = commands.add_parser(name, help=summary, description=summary[0].upper() + summary[1:] + ".")
-        sub.set_defaults(run=run)
+        sub.set_defaults(run=run, wrong=sub.error)  # wrong(message): arguments that do not go together, said as argparse does
         return sub
 
     def entry_command(name: str, run: Command, summary: str) -> argparse.ArgumentParser:
@@ -98,8 +99,19 @@ def _parser() -> argparse.ArgumentParser:
     entry_command("show", _show, "show everything about one entry")
     entry_command("open", _open, "open the folder of an entry in the file manager")
 
-    sub = entry_command("note", _note, "add a note to an entry")
-    sub.add_argument("text", nargs="+", metavar="TEXT", help="the note")
+    sub = entry_command("note", _note, "add a note to an entry, or rewrite or remove one of its notes")
+    sub.add_argument("text", nargs="*", metavar="TEXT", help="the note")
+    which = sub.add_mutually_exclusive_group()
+    which.add_argument(
+        "--edit",
+        nargs="+",
+        action=_EditNote,
+        metavar=("N", "TEXT"),
+        help="replace the text of note N, the number `datman show` gives it (1: the first, -1: the last)",
+    )
+    which.add_argument("--remove", type=_note_number, metavar="N", help="take note N away")
+    sub = entry_command("rename", _rename, "give an entry another name (its id and its folder stay as they are)")
+    sub.add_argument("name", nargs="+", metavar="NAME", help="the new name")
     sub = entry_command("tag", _tag, "add tags to an entry")
     sub.add_argument("tags", nargs="+", metavar="TAG")
     sub = entry_command("untag", _untag, "remove tags from an entry")
@@ -111,6 +123,17 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_argument("ids", nargs="+", metavar="ID")
     sub = entry_command("priority", _priority, "set the priority of an entry")
     sub.add_argument("level", type=int, metavar="LEVEL", help="above 0: important, 0: normal, below 0: hidden")
+
+    sub = command("batch", _batch, "make the same change to every entry that matches (it lists them and asks first)")
+    _add_filters(sub, limit=None, close=False)
+    sub.add_argument("--add-tag", action="append", default=[], type=_tags, metavar="TAG", help="add this tag")
+    sub.add_argument("--remove-tag", action="append", default=[], type=_tags, metavar="TAG", help="remove this tag")
+    level = sub.add_mutually_exclusive_group()
+    level.add_argument("--star", action="store_true", help="mark as important (priority 1)")
+    level.add_argument("--hide", action="store_true", help="mark as abandoned (priority -1)")
+    level.add_argument("--priority", type=int, metavar="LEVEL", help="above 0: important, 0: normal, below 0: hidden")
+    sub.add_argument("--note", type=_note_text, metavar="TEXT", help="add this note")
+    sub.add_argument("-y", "--yes", action="store_true", help="change without asking")
 
     sub = command("sync", _sync, "bring this computer and the remote in step")
     _add_scope(sub, usual="every project")
@@ -135,7 +158,11 @@ def _parser() -> argparse.ArgumentParser:
     action.add_argument("--discard", metavar="ID", help="delete this draft and the files in it")
     sub.add_argument("-y", "--yes", action="store_true", help="discard without asking")
 
-    sub = command("gallery", _gallery, "write a page with the previews of the entries and open it")
+    sub = command("gui", _gui, "browse, compare and annotate the entries of this computer in the browser")
+    sub.add_argument("--port", type=int, metavar="N", help="the port to serve on (default: the one of last time)")
+    sub.add_argument("--no-browser", action="store_true", help="print the address and open no browser")
+
+    sub = command("gallery", _gallery, "write a single page with the previews of the entries, to keep, and open it")
     _add_filters(sub, limit=None)
     sub.add_argument("-o", "--output", metavar="FILE", help="where to write the page (default: a temporary file)")
 
@@ -151,15 +178,16 @@ def _add_scope(sub: argparse.ArgumentParser, usual: str = "the project of the cu
     scope.add_argument("-A", "--all-projects", action="store_true", help="every project")
 
 
-def _add_filters(sub: argparse.ArgumentParser, limit: int | None) -> None:
+def _add_filters(sub: argparse.ArgumentParser, limit: int | None, close: bool = True) -> None:
+    """The arguments that choose entries. `close`: whether close matches stand in when nothing matches exactly."""
     most = f"default {limit}" if limit else "default: all"
     sub.add_argument("text", nargs="*", metavar="TEXT", help="words that must all occur in the name, tags, notes, metadata, id, project or author")
     sub.add_argument(
         "-z",
         "--fuzzy",
         action="store_true",
-        help="also list entries that hold TEXT only loosely: mistyped or punctuated differently "
-        "(without -z they are listed when nothing matches exactly)",
+        help=f"also {'list' if close else 'take'} entries that hold TEXT only loosely: mistyped or punctuated differently "
+        + ("(without -z they are listed when nothing matches exactly)" if close else "(without -z they are never taken)"),
     )
     _add_scope(sub)
     sub.add_argument("-t", "--tag", action="append", default=[], metavar="TAG", help="carrying this tag")
@@ -195,6 +223,45 @@ def _count(text: str) -> int:
     return int(text)
 
 
+def _note_number(text: str) -> int:
+    try:
+        return int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not the number of a note (1: the first, -1: the last)") from None
+
+
+class _EditNote(argparse.Action):
+    """`--edit N TEXT...`: the number of a note, then the words of its new text, kept as (number, words).
+
+    The words belong to the option so that they may follow it on every Python: the argparse of 3.11
+    takes no words for TEXT once an option stands between ID and them.
+    """
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        number, *words = values
+        try:
+            setattr(namespace, self.dest, (_note_number(number), words))
+        except argparse.ArgumentTypeError as error:
+            raise argparse.ArgumentError(self, str(error)) from None
+
+
+def _tags(text: str) -> str:
+    """One tag, or several with commas between them, as typed; checked here so that nothing is changed for a wrong one."""
+    try:
+        usable = bool(clean_tags(text))
+    except ValueError:
+        usable = False
+    if not usable:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a tag")
+    return text
+
+
+def _note_text(text: str) -> str:
+    if not text.strip():
+        raise argparse.ArgumentTypeError("a note cannot be empty")
+    return text
+
+
 def _scope(args: argparse.Namespace) -> str | None:
     return "*" if args.all_projects else args.project
 
@@ -202,16 +269,18 @@ def _scope(args: argparse.Namespace) -> str | None:
 # --- finding and showing ------------------------------------------------------------------
 
 
-def _find(args: argparse.Namespace) -> Entries:
+def _find(args: argparse.Namespace, close: bool = True) -> Entries:
     """The entries that the filters of a command select.
 
     A search for words looks for loose matches in the same pass. They are listed along with the
     exact ones when asked for (-z), and in their place, with a note, when nothing matches exactly.
+    With `close=False` they never stand in: a command that changes what it finds takes them with -z only.
     """
     import datman
     from datman.query import select
 
     text = " ".join(args.text) or None
+    loose = text is not None and (close or args.fuzzy)
     found = datman.find(
         text,
         project=_scope(args),
@@ -222,9 +291,9 @@ def _find(args: argparse.Namespace) -> Entries:
         hidden=args.hidden,
         min_priority=1 if args.starred else None,
         root="all" if args.remote else "local",
-        fuzzy=text is not None,
+        fuzzy=loose,
     )
-    if text and not args.fuzzy:
+    if loose and not args.fuzzy:
         exact = select(found, text=text, hidden=True)
         if exact or not found:
             found = exact
@@ -260,6 +329,15 @@ def _open(args: argparse.Namespace) -> int:
     return 0
 
 
+def _gui(args: argparse.Namespace) -> int:
+    from . import gui  # loaded here and nowhere else: a project that saves data pays nothing for the GUI
+
+    try:
+        return gui.run(port=args.port, browser=not args.no_browser)
+    except OSError as error:
+        raise DatmanError(f"the GUI cannot start: {error}") from None
+
+
 def _gallery(args: argparse.Namespace) -> int:
     entries = _find(args)
     page = entries.gallery(args.output, open_browser=False)
@@ -285,19 +363,57 @@ def _open_path(path: Path) -> None:
 def _note(args: argparse.Namespace) -> int:
     import datman
 
-    return _changed(datman.get(args.id).note(" ".join(args.text)))
+    edited, words = args.edit or (None, [])
+    text = " ".join([*args.text, *words]).strip()
+    if args.remove is not None and text:
+        args.wrong("--remove takes no TEXT")
+    if args.remove is None and not text:
+        args.wrong("the following arguments are required: TEXT")
+    entry = datman.get(args.id)
+    with _refusals():
+        if edited is not None:
+            entry.edit_note(edited, text)
+        elif args.remove is not None:
+            entry.remove_note(args.remove)
+        else:
+            entry.note(text)
+    return _changed(entry)
+
+
+def _rename(args: argparse.Namespace) -> int:
+    import datman
+
+    entry = datman.get(args.id)
+    with _refusals():
+        entry.rename(" ".join(args.name))
+    return _changed(entry)
 
 
 def _tag(args: argparse.Namespace) -> int:
     import datman
 
-    return _changed(datman.get(args.id).tag(*args.tags))
+    entry = datman.get(args.id)
+    with _refusals():
+        entry.tag(*args.tags)
+    return _changed(entry)
 
 
 def _untag(args: argparse.Namespace) -> int:
     import datman
 
-    return _changed(datman.get(args.id).untag(*args.tags))
+    entry = datman.get(args.id)
+    with _refusals():
+        entry.untag(*args.tags)
+    return _changed(entry)
+
+
+@contextmanager
+def _refusals() -> Iterator[None]:
+    """What an entry does not take (the number of a note it has not, an empty name, tag or note) is an error like any other."""
+    try:
+        yield
+    except ValueError as error:
+        raise DatmanError(str(error)) from None
 
 
 def _star(args: argparse.Namespace) -> int:
@@ -327,6 +443,51 @@ def _changed(entry: Entry) -> int:
 
     print(display.entry_line(entry))
     return 0
+
+
+def _batch(args: argparse.Namespace) -> int:
+    from datman import display
+
+    changes = _batch_changes(args)
+    if not changes:
+        args.wrong("nothing to change: give --add-tag, --remove-tag, --star, --hide, --priority or --note")
+    entries = _find(args, close=False)
+    if not entries:
+        print("no entries match: nothing was changed")
+        return 0
+    one = len(entries) == 1
+    print("1 entry matches" if one else f"{len(entries)} entries match")
+    print(display.entries_table(entries, limit=BATCH_SHOWN))
+    question = "Change this entry?" if one else f"Change these {len(entries)} entries?"
+    if not args.yes and not (_interactive() and _confirmed(question)):
+        print("nothing was changed (--yes changes without asking)")
+        return 1
+    failed: list[str] = []
+    for _done, change in changes:  # every change is tried: an entry that refuses one does not keep the others from the rest
+        try:
+            change(entries)
+        except DatmanError as error:
+            failed.append(str(error))
+    if failed:
+        raise DatmanError("\n".join(dict.fromkeys(failed)))
+    print(f"{'1 entry' if one else f'{len(entries)} entries'} changed: {'; '.join(done for done, _change in changes)}")
+    return 0
+
+
+def _batch_changes(args: argparse.Namespace) -> list[tuple[str, Callable[[Entries], Any]]]:
+    """What `datman batch` was asked to do, in the order it is done: each change with the words that report it."""
+    add, remove = clean_tags(args.add_tag), clean_tags(args.remove_tag)
+    level = 1 if args.star else -1 if args.hide else args.priority
+    changes: list[tuple[str, Callable[[Entries], Any]]] = []
+    if add:
+        changes.append((f"tagged {', '.join(add)}", lambda entries: entries.tag(*add)))
+    if remove:
+        changes.append((f"untagged {', '.join(remove)}", lambda entries: entries.untag(*remove)))
+    if level is not None:
+        changes.append((f"priority {level}", lambda entries: entries.set_priority(level)))
+    if args.note is not None:
+        changes.append(("note added", lambda entries: entries.note(args.note)))
+    return changes
 
 
 # --- the two roots ------------------------------------------------------------------------

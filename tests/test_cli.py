@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -26,11 +27,13 @@ COMMANDS = (
     "show",
     "open",
     "note",
+    "rename",
     "tag",
     "untag",
     "star",
     "hide",
     "priority",
+    "batch",
     "sync",
     "fetch",
     "verify",
@@ -99,6 +102,20 @@ def damage(path: Path, content: bytes) -> None:
     path.write_bytes(content)
 
 
+def shown_notes(capsys: pytest.CaptureFixture[str], ident: str) -> list[str]:
+    """The notes of an entry as `datman show` numbers them: the first line of note N is item N - 1."""
+    status, out, _err = run(capsys, "show", ident)
+    assert status == 0
+    lines = out.split("\nnotes\n", 1)[1].split("\n\nsource\n")[0].splitlines() if "\nnotes\n" in out else []
+    numbered = [match.groups() for line in lines if (match := re.fullmatch(r"  (\d+)  (.*)", line))]
+    assert [int(number) for number, _text in numbered] == list(range(1, len(numbered) + 1))
+    return [text for _number, text in numbered]
+
+
+def priorities(*entries: Any) -> list[int]:
+    return [datman.get(entry.id).priority for entry in entries]
+
+
 # --- the command itself -------------------------------------------------------------------
 
 
@@ -131,7 +148,26 @@ def test_without_a_command_the_help_is_shown(capsys: pytest.CaptureFixture[str])
         ["frobnicate"],
         ["show"],
         ["note", NOWHERE],
+        ["note", NOWHERE, ""],
+        ["note", NOWHERE, "--edit", "1"],
+        ["note", NOWHERE, "--edit", "first", "new text"],
+        ["note", NOWHERE, "--edit"],
+        ["note", NOWHERE, "--remove"],
+        ["note", NOWHERE, "--remove", "last"],
+        ["note", NOWHERE, "--remove", "1", "some text"],
+        ["note", NOWHERE, "--edit", "1", "new text", "--remove", "1"],
+        ["rename", NOWHERE],
         ["priority", NOWHERE, "high"],
+        ["batch"],
+        ["batch", "cavity", "-t", "good", "--hidden", "-y"],
+        ["batch", "--star", "--hide"],
+        ["batch", "--hide", "--priority", "2"],
+        ["batch", "--priority", "high"],
+        ["batch", "--add-tag", ""],
+        ["batch", "--remove-tag", " , "],
+        ["batch", "--add-tag", "two\nlines"],
+        ["batch", "--note", "  "],
+        ["batch", "--star", "--since", "yesterday"],
         ["ls", "--since", "yesterday"],
         ["ls", "-n", "few"],
         ["ls", "-n", "-1"],
@@ -402,6 +438,299 @@ def test_annotations_are_written_to_the_remote_copy_as_well(default_store: Any, 
     there = (remote_copy(tmp_path, entry) / JOURNAL_FILE).read_bytes()
     assert there == (entry.folder / JOURNAL_FILE).read_bytes()
     assert "kept on both sides".encode() in there
+
+
+# --- rename, note --edit, note --remove ---------------------------------------------------
+
+
+def test_rename_gives_an_entry_another_name(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = save("first name")
+    status, out, err = run(capsys, "rename", entry.id[:-1], "ring R3-C2,", "the good   one")
+    assert (status, err) == (0, "")
+    assert entry.id in out and "ring R3-C2, the good one" in out and "first name" not in out
+    renamed = datman.get(entry.id)
+    assert (renamed.name, renamed.record["name"]) == ("ring R3-C2, the good one", "first name")
+    assert renamed.folder == entry.folder and entry.folder.is_dir()  # the folder keeps the name it was sealed with
+    assert (remote_copy(tmp_path, entry) / JOURNAL_FILE).read_bytes() == (entry.folder / JOURNAL_FILE).read_bytes()
+
+    assert listed(capsys, [renamed], "good one") == {"ring R3-C2, the good one"}
+    assert listed(capsys, [renamed], "first name") == {"ring R3-C2, the good one"}  # still found by the old one
+    status, out, _err = run(capsys, "show", entry.id)
+    assert out.splitlines()[:3] == ["ring R3-C2, the good one", f"  id         {entry.id}", "  sealed as  first name"]
+    monkeypatch.setattr(cli, "_open_path", lambda path: None)
+    assert run(capsys, "gallery", "-o", str(tmp_path / "gallery.html"))[0] == 0
+    page = (tmp_path / "gallery.html").read_text(encoding="utf-8")
+    assert '"name":"ring R3-C2, the good one"' in page and "first name" not in page
+
+    assert run(capsys, "rename", entry.id, "ring R3-C2, the good one")[0] == 0  # the name it has: nothing to write
+    assert len(datman.get(entry.id).journal) == 1
+    assert run(capsys, "rename", entry.id, "first", "name")[0] == 0
+    assert "sealed as" not in run(capsys, "show", entry.id)[1]
+    assert [event["name"] for event in datman.get(entry.id).journal] == ["ring R3-C2, the good one", "first name"]
+
+
+@pytest.mark.parametrize("name", ["", "  ", "\n"])
+def test_rename_refuses_a_name_that_shows_nothing(default_store: Any, capsys: pytest.CaptureFixture[str], name: str) -> None:
+    entry = save()
+    status, out, err = run(capsys, "rename", entry.id, name)
+    assert status == 1 and out == ""
+    assert err.startswith("datman: ") and err.count("\n") == 1 and "name" in err
+    assert datman.get(entry.id).journal == []
+
+
+def test_show_numbers_the_notes(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = save(notes="written when it was saved")
+    assert shown_notes(capsys, entry.id) == ["written when it was saved"]
+    assert run(capsys, "note", entry.id, "looks good\nafter all")[0] == 0
+    first, second = shown_notes(capsys, entry.id)
+    assert first == "written when it was saved"
+    assert re.fullmatch(r"\[\d{4}-\d\d-\d\d \d\d:\d\d Tester\] looks good", second)
+    assert "\n     after all\n" in run(capsys, "show", entry.id)[1]  # the second line of a note stands below its first
+    assert shown_notes(capsys, save("sealed without a note").id) == []
+
+
+def test_note_edit_and_remove_take_the_number_that_show_gives(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = save(notes="written when it was saved")
+    for text in ("first", "second", "third"):
+        assert run(capsys, "note", entry.id, text)[0] == 0
+    assert [text.split("] ")[-1] for text in shown_notes(capsys, entry.id)] == ["written when it was saved", "first", "second", "third"]
+
+    status, out, err = run(capsys, "note", entry.id[:-1], "--edit", "3", "second,", "said better")
+    assert (status, err) == (0, "") and entry.id in out
+    notes = shown_notes(capsys, entry.id)
+    assert re.fullmatch(r"\[\S+ \S+ Tester, edited \d{4}-\d\d-\d\d \d\d:\d\d\] second, said better", notes[2])
+    assert "edited" not in notes[0] + notes[1] + notes[3]
+
+    assert run(capsys, "note", entry.id, "--edit", "-1", "the last one")[0] == 0
+    assert run(capsys, "note", entry.id, "the one it was", "sealed with", "--edit", "1")[0] == 0  # the words may come first
+    notes = shown_notes(capsys, entry.id)
+    assert re.fullmatch(r"\[edited \d{4}-\d\d-\d\d \d\d:\d\d\] the one it was sealed with", notes[0])
+    assert notes[3].endswith(" the last one") and len(notes) == 4
+
+    status, out, err = run(capsys, "note", entry.id, "--remove", "2")
+    assert (status, err) == (0, "") and entry.id in out
+    assert [text.split("] ")[-1] for text in shown_notes(capsys, entry.id)] == ["the one it was sealed with", "second, said better", "the last one"]
+    assert run(capsys, "note", entry.id, "--remove", "-1")[0] == 0
+    assert run(capsys, "note", entry.id, "--remove", "1")[0] == 0
+    assert [text.split("] ")[-1] for text in shown_notes(capsys, entry.id)] == ["second, said better"]
+
+    now = datman.get(entry.id)
+    assert [note.text for note in now.note_list] == ["second, said better"] and now.record["notes"] == "written when it was saved"
+    assert [event["note"] for event in now.journal if "note" in event] == ["first", "second", "third"]  # the journal keeps them
+    assert (remote_copy(tmp_path, entry) / JOURNAL_FILE).read_bytes() == (entry.folder / JOURNAL_FILE).read_bytes()
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["--remove", "2"], ["--remove", "0"], ["--remove", "-2"], ["--edit", "2", "new text"], ["--edit", "0", "new text"], ["new text", "--edit", "-2"]],
+)
+def test_note_edit_and_remove_refuse_a_number_that_no_note_has(default_store: Any, capsys: pytest.CaptureFixture[str], arguments: list[str]) -> None:
+    entry = save(notes="the only note")
+    status, out, err = run(capsys, "note", entry.id, *arguments)
+    assert status == 1 and out == ""
+    assert err.startswith(f"datman: entry {entry.id} has 1 note: there is no note ") and err.count("\n") == 1
+    assert datman.get(entry.id).notes == "the only note" and datman.get(entry.id).journal == []
+
+
+def test_note_edit_and_remove_need_an_entry_that_is_there(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    for arguments in (["--remove", "1"], ["--edit", "1", "new text"]):
+        status, out, err = run(capsys, "note", NOWHERE, *arguments)
+        assert status == 1 and out == "" and err.startswith("datman: ")
+
+
+def test_a_tag_or_a_note_of_nothing_is_an_error_not_a_crash(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = save()
+    for arguments in (["tag", entry.id, " , "], ["untag", entry.id, ""], ["tag", entry.id, "two\nlines"], ["note", entry.id, "--edit", "1", "new text"]):
+        status, out, err = run(capsys, *arguments)
+        assert status == 1 and out == "", arguments
+        assert err.startswith("datman: ") and err.count("\n") == 1
+    assert datman.get(entry.id).journal == []
+
+
+def test_a_rename_made_on_one_computer_arrives_on_the_other_with_sync(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    computer(tmp_path, "lab")
+    entry = save("measured in the lab", notes="first wording")
+    computer(tmp_path, "laptop")
+    assert run(capsys, "sync")[0] == 0
+    assert run(capsys, "rename", entry.id, "ring R3-C2,", "the good one")[0] == 0  # a stub is renamed like any entry
+    assert run(capsys, "note", entry.id, "--edit", "1", "second wording")[0] == 0
+
+    computer(tmp_path, "lab")
+    assert datman.get(entry.id).name == "measured in the lab"  # the copy in the lab has not heard of it yet
+    status, out, _err = run(capsys, "sync")
+    assert status == 0
+    assert ["merge", entry.id] in [line.split() for line in out.splitlines()]
+    here = datman.get(entry.id)
+    assert (here.name, here.notes) == ("ring R3-C2, the good one", "second wording")
+    assert (tmp_path / "lab") in here.folder.parents and here.complete and here.verify() == []
+
+
+# --- batch --------------------------------------------------------------------------------
+
+
+def test_batch_makes_the_same_change_to_every_entry_that_matches(default_store: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    scans, other = [save("cavity scan", tags="todo"), save("ring scan", tags="todo")], save("dark count", tags="todo")
+    status, out, err = run(
+        capsys, "batch", "scan", "-t", "todo", "--add-tag", "good", "--add-tag", "checked, TE", "--remove-tag", "todo",
+        "--star", "--note", "both look alike", "--yes",
+    )  # fmt: skip
+    assert (status, err) == (0, "")
+    lines = out.splitlines()
+    assert lines[0] == "2 entries match" and len(lines) == 5  # the count, the table with its heading, what was done
+    assert all(entry.id in out for entry in scans) and other.id not in out
+    assert lines[-1] == "2 entries changed: tagged TE, checked, good; untagged todo; priority 1; note added"
+    for entry in scans:
+        changed = datman.get(entry.id)
+        assert (changed.tags, changed.priority) == (("TE", "checked", "good"), 1)
+        assert changed.notes.endswith("Tester] both look alike")
+        assert (remote_copy(tmp_path, entry) / JOURNAL_FILE).read_bytes() == (entry.folder / JOURNAL_FILE).read_bytes()
+    untouched = datman.get(other.id)
+    assert (untouched.tags, untouched.priority, untouched.notes, untouched.journal) == (("todo",), 0, "", [])
+
+
+def test_batch_sets_each_kind_of_priority(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    entries = [save("first"), save("second")]
+    for arguments, level, done in ((["--star"], 1, "priority 1"), (["--priority", "3"], 3, "priority 3"), (["--priority", "0"], 0, "priority 0")):
+        status, out, _err = run(capsys, "batch", *arguments, "-y")
+        assert status == 0 and out.splitlines()[-1] == f"2 entries changed: {done}"
+        assert priorities(*entries) == [level, level]
+    status, out, _err = run(capsys, "batch", "second", "--hide", "-y")
+    assert status == 0 and out.splitlines()[0] == "1 entry matches" and out.splitlines()[-1] == "1 entry changed: priority -1"
+    assert priorities(*entries) == [0, -1]
+
+
+def test_batch_changes_nothing_where_nobody_can_be_asked(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    entries = [save("first"), save("second")]
+    status, out, err = run(capsys, "batch", "--hide", "--add-tag", "junk")  # not at a terminal: a question would fail this test
+    assert (status, err) == (1, "")
+    assert out.splitlines()[0] == "2 entries match" and all(entry.id in out for entry in entries)  # it does say what it found
+    assert out.splitlines()[-1] == "nothing was changed (--yes changes without asking)"
+    assert all(datman.get(entry.id).journal == [] for entry in entries)
+    assert run(capsys, "batch", "--hide", "--add-tag", "junk", "-y")[0] == 0
+    assert priorities(*entries) == [-1, -1]
+
+
+def test_batch_asks_before_it_changes_anything(default_store: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    entries = [save("first"), save("second")]
+    asked: list[str] = []
+    answers = iter(["", "n", "what?", "y", "yes"])
+
+    def reply(prompt: str = "") -> str:
+        asked.append(prompt)
+        return next(answers)
+
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", reply)
+    for _ in range(3):
+        status, out, _err = run(capsys, "batch", "--star")
+        assert status == 1 and out.splitlines()[-1].startswith("nothing was changed")
+        assert priorities(*entries) == [0, 0]
+    status, out, _err = run(capsys, "batch", "--star")
+    assert status == 0 and out.splitlines()[-1] == "2 entries changed: priority 1"
+    assert priorities(*entries) == [1, 1]
+    assert asked == ["Change these 2 entries? [y/N] "] * 4
+
+    status, out, _err = run(capsys, "batch", "first", "--priority", "0")
+    assert status == 0 and asked[-1] == "Change this entry? [y/N] "
+    assert priorities(*entries) == [0, 1]
+    assert run(capsys, "batch", "--hide", "-y")[0] == 0 and len(asked) == 5  # --yes: no question
+
+
+def test_batch_changes_nothing_when_the_question_gets_no_answer(default_store: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    def nobody(prompt: str = "") -> str:
+        raise EOFError
+
+    monkeypatch.setattr(cli, "_interactive", lambda: True)
+    monkeypatch.setattr("builtins.input", nobody)
+    entry = save()
+    status, out, _err = run(capsys, "batch", "--hide")
+    assert status == 1 and "--yes" in out
+    assert datman.get(entry.id).journal == []
+
+
+def test_batch_with_nothing_that_matches(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    entry = save("cavity scan")
+    assert run(capsys, "batch", "zebra", "--hide", "-y") == (0, "no entries match: nothing was changed\n", "")
+    assert run(capsys, "batch", "-t", "absent", "--hide") == (0, "no entries match: nothing was changed\n", "")
+    assert datman.get(entry.id).journal == []
+
+
+def test_batch_takes_close_matches_only_with_z(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    cavity, ring = save("cavity scan"), save("ring scan")
+    assert listed(capsys, [cavity, ring], "cavty") == {"cavity scan"}  # `ls` lists what comes close ...
+    status, out, _err = run(capsys, "batch", "cavty", "--star", "-y")  # ... which is not enough to be changed
+    assert (status, out) == (0, "no entries match: nothing was changed\n")
+    assert priorities(cavity, ring) == [0, 0]
+    status, out, _err = run(capsys, "batch", "-z", "cavty", "--star", "-y")
+    assert status == 0 and out.splitlines()[0] == "1 entry matches" and "come close" not in out
+    assert priorities(cavity, ring) == [1, 0]
+    assert run(capsys, "batch", "--fuzzy", "scna", "--priority", "2", "-y")[0] == 0
+    assert priorities(cavity, ring) == [2, 2]
+
+
+def test_batch_reaches_hidden_entries_only_when_asked(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    kept, junk = save("kept", tags="x"), save("junk", tags="x")
+    assert run(capsys, "batch", "junk", "--hide", "-y")[0] == 0
+    assert priorities(kept, junk) == [0, -1]
+    status, out, _err = run(capsys, "batch", "-t", "x", "--add-tag", "seen", "-y")
+    assert status == 0 and out.splitlines()[0] == "1 entry matches"
+    assert (datman.get(kept.id).tags, datman.get(junk.id).tags) == (("seen", "x"), ("x",))
+    assert run(capsys, "batch", "junk", "--priority", "0", "-y")[1] == "no entries match: nothing was changed\n"
+    status, out, _err = run(capsys, "batch", "--hidden", "junk", "--priority", "0", "-y")
+    assert status == 0 and "hidden" in out and out.splitlines()[-1] == "1 entry changed: priority 0"
+    assert priorities(kept, junk) == [0, 0] and listed(capsys, [kept, junk]) == {"kept", "junk"}
+
+
+def test_batch_stays_in_the_project_and_within_the_limit_like_ls(default_store: Any, capsys: pytest.CaptureFixture[str]) -> None:
+    mine, elsewhere = [save("first"), save("second"), save("third")], save("elsewhere", project="other")
+    mine[0].star()
+
+    def tags() -> list[tuple[str, ...]]:
+        return [datman.get(entry.id).tags for entry in (*mine, elsewhere)]
+
+    assert run(capsys, "batch", "-n", "1", "--add-tag", "top", "-y")[0] == 0  # the important ones come first
+    assert tags() == [("top",), (), (), ()]
+    assert run(capsys, "batch", "--remove-tag", "top", "--add-tag", "mine", "-y")[0] == 0
+    assert tags() == [("mine",), ("mine",), ("mine",), ()]
+    assert run(capsys, "batch", "-p", "other", "--add-tag", "theirs", "-y")[0] == 0
+    assert tags() == [("mine",), ("mine",), ("mine",), ("theirs",)]
+    assert run(capsys, "batch", "-A", "-T", "theirs", "--since", "2000-01-01", "--author", "tester", "--starred", "--add-tag", "starred", "-y")[0] == 0
+    assert tags() == [("mine", "starred"), ("mine",), ("mine",), ("theirs",)]
+    assert run(capsys, "batch", "--all-projects", "--add-tag", "all", "-y")[0] == 0
+    assert all("all" in carried for carried in tags())
+
+
+def test_batch_lists_the_first_few_entries_and_changes_them_all(default_store: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "BATCH_SHOWN", 2)
+    entries = [save(f"scan {number}") for number in range(5)]
+    status, out, _err = run(capsys, "batch", "--add-tag", "seen", "-y")
+    lines = out.splitlines()
+    assert status == 0 and len(lines) == 6
+    assert (lines[0], lines[4], lines[5]) == ("5 entries match", "… and 3 more", "5 entries changed: tagged seen")
+    assert sum(entry.id in out for entry in entries) == 2
+    assert all(datman.get(entry.id).tags == ("seen",) for entry in entries)
+
+
+def test_batch_goes_on_past_an_entry_that_cannot_be_changed_and_names_it(default_store: Any, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    from datman import entry as entry_module
+
+    fine, stuck = save("fine"), save("stuck")
+    append = entry_module.append_event
+
+    def refuse(folder: Path, *events: Any) -> None:
+        if Path(folder).name == stuck.folder.name:
+            raise PermissionError(13, "the share is read-only")
+        append(folder, *events)
+
+    monkeypatch.setattr(entry_module, "append_event", refuse)
+    status, out, err = run(capsys, "batch", "--add-tag", "good", "--star", "--note", "checked", "-y")
+    assert status == 1
+    assert err.startswith("datman: 1 of 2 entries were not changed:\n") and err.count("were not changed") == 1  # said once, not per change
+    assert f"\n  {stuck.id}: " in err and "read-only" in err and fine.id not in err
+    assert out.splitlines()[0] == "2 entries match" and "entries changed" not in out
+    changed = datman.get(fine.id)
+    assert (changed.tags, changed.priority) == (("good",), 1) and changed.notes.endswith("] checked")  # every change was made to it
+    assert datman.get(stuck.id).journal == []
 
 
 # --- sync, fetch, verify, status ----------------------------------------------------------

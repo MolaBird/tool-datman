@@ -9,9 +9,9 @@ entries written today must stay readable forever, so change it only by adding op
 | --- | --- |
 | **Root** | A directory that holds data. Each computer has a *local* root; all computers share one *remote* root (a backed-up network drive). Both have the same layout. |
 | **Project** | Top-level folder of a root, named after the research project (default: the git repository folder name, e.g. `exp-cavity_scan`). |
-| **Entry** | One folder = one saved dataset: raw data, metadata, notes, preview. **Sealed** when saved and never modified afterwards. |
+| **Entry** | One folder = one saved dataset: raw data, metadata, notes, preview. **Sealed** when saved: its files, its metadata and its origin are never modified afterwards. Its name, tags, notes and priority are judgements of it and change through the journal. |
 | **Draft** | An entry that is still being written. Lives only in the local root. |
-| **Journal** | Notes, tag changes and priority changes made after sealing: events in `journal.jsonl` inside the entry. Events are only ever added. |
+| **Journal** | What was changed about an entry after sealing (name, tags, notes, priority): events in `journal.jsonl` inside the entry. Events are only ever added. |
 | **Priority** | A whole number per entry. Above 0: important, sorted to the front. 0: normal. Below 0: abandoned, hidden from searches unless asked for. Changed through the journal. |
 | **Stub** | A local copy of an entry without its data files (record + preview + journal), so that every computer can search everything. |
 
@@ -129,13 +129,38 @@ differ only in letter case.
 
 One JSON object per line, UTF-8, `\n` line ends and nothing else (a note may hold other characters
 that break lines). Each event has `at` (ISO time with milliseconds), `by`, `host` and exactly one
-action, in this order of keys: `note` (text, not empty), `tag` (one tag), `untag` (one tag) or
-`priority` (a whole number). Readers skip lines they cannot parse and ignore unknown actions, which
-are kept all the same. The effective state of an entry is its record with all events applied in
-time order (`journal.fold`): tags are added and removed, notes accumulate after the sealed note, the
-last priority wins. Events are ordered by time and then by the bytes of their canonical JSON;
-identical events count once; an event without a readable `at` comes first. Events written by one
-process are at least 1 ms apart.
+action, in this order of keys:
+
+| Action | Value | Since |
+| --- | --- | --- |
+| `note` | text, not empty: a note is added | 0.1 |
+| `tag`, `untag` | one tag | 0.1 |
+| `priority` | a whole number | 0.1 |
+| `name` | the new name, on one line, not empty | 0.3 |
+| `revise` | a note; the event also carries `text`, what the note reads from now on | 0.3 |
+| `retract` | a note: it is taken away | 0.3 |
+
+`revise` and `retract` name a note by the `at` of the event that added it, exactly as written
+there, or by `"sealed"` for the note the entry was sealed with. Should two notes of an entry carry
+the same `at`, the later one in event order is named with a `'` appended.
+
+Readers skip lines they cannot parse and ignore actions they do not know, which are kept all the
+same. That is what lets the format grow: a datman before 0.3 reads an entry that was renamed or
+whose notes were edited, and shows the sealed name and the notes as first written.
+
+The effective state of an entry is its record with all events applied (`journal.fold`). The notes
+are collected first, the sealed one and then each `note` in order. Then the other events are applied
+in order: tags are added and removed, the last priority and the last name win, a `revise` replaces
+the text of its note and brings the note back if it was retracted, a `retract` takes its note away.
+A `revise` whose text is what the note reads already changes nothing else: that is how a retracted
+note is restored. Events that name a note the entry does not have are ignored. `fold` also gives the
+retracted notes as they last read. Collecting the notes first means that a computer whose clock runs
+behind cannot lose its revision to the note it revises.
+
+Events are ordered by time and then by the bytes of their canonical JSON; identical events count
+once; an event without a readable `at` comes first. Events written by one process are at least 1 ms
+apart. Nothing is ever taken out of a journal: "removing" a note or "undoing" a change appends the
+event that reverses it, so the history of an entry is complete and two copies always merge.
 
 Copies of an entry are reconciled by taking the union of their events (`journal.reconcile`). A
 copy that lacks events is replaced as a whole (written beside the file, then renamed into place) by
@@ -277,6 +302,7 @@ All paths are `pathlib.Path`. Public functions are typed and carry a one-line do
 | `roots.py` | roots and layout, locating folders, copying entries, syncing roots |
 | `query.py` | filtering and sorting, the `Entries` result list |
 | `display.py` | text and HTML rendering (terminal, notebook, static gallery page) |
+| `gui/` | `datman gui`: a web server for this computer and the page it serves. Loaded by that command only |
 | `_store.py` | `Store`: ties everything together (new, save, get, find, sync, verify) |
 | `cli.py` | the `datman` command (`__main__.py` makes it `python -m datman`) |
 | `__init__.py` | module-level API bound to a default store |
@@ -301,12 +327,14 @@ class Entry:
 | Member | Meaning |
 | --- | --- |
 | `record: dict` | parsed `entry.json` (treat as read-only) |
-| `id, name, project, author, host: str` | from the record |
+| `id, project, author, host: str` | from the record |
+| `name: str` | the name as it is now: the record's unless a `name` event changed it (the sealed one stays in `record["name"]`) |
 | `created: datetime`, `sealed: datetime` | aware datetimes |
 | `meta: dict`, `source: dict`, `seal: str` | from the record |
 | `tags: tuple[str, ...]` | effective tags, sorted |
 | `priority: int` | effective priority |
 | `notes: str` | all notes as text: the sealed note first, then each later note as `[YYYY-MM-DD HH:MM author] text`, separated by blank lines |
+| `note_list: tuple[Note, ...]` | the notes one by one, oldest first: `Note(at, by, text, id, edited)`; `id` is what the journal names the note by, `edited` the time of its last revision or `None` |
 | `journal: list[dict]` | events of the primary copy, time-ordered |
 | `folder: Path`, `folders: tuple[Path, ...]` | primary copy; primary plus mirrors |
 | `files: tuple[str, ...]` | data file names relative to `data/` (POSIX), sorted |
@@ -324,8 +352,11 @@ class Entry:
 | `__repr__` | one line: `Entry(20261216-215806-k3f9 exp-cavity_scan 'test-device' [good, manual])` |
 | `_repr_html_` | `display.entry_html(self)` (import inside the method) |
 
-`Entry` instances are equal and hashable by `id`. Assigning to `tags`, `notes` or `priority` raises
-`SealedError`; a record that cannot be used at all is an `IntegrityError`.
+| `rename(name)`, `edit_note(which, text)`, `remove_note(which)`, `restore_note(which)` | append `name`, `revise` and `retract` events in the same way. `which` is the number of a note in `note_list` counted from 1 (-1: the last), its `id`, or the `Note`; `restore_note` takes the id or the `Note` of a removed one. A rename to the present name and an edit to the present text write nothing. `ValueError` for a note the entry does not have, an empty name or an empty text. The folder of a renamed entry is not renamed: folders are found by the id |
+
+`Entry` instances are equal and hashable by `id`. Assigning to `name`, `tags`, `notes` or `priority`
+raises `SealedError` and names the methods that change them; a record that cannot be used at all is
+an `IntegrityError`.
 
 ### draft.py
 
@@ -484,12 +515,15 @@ directory (a file operation on the network drive costs about 50 ms).
 def matches(entry, *, text=None, tags=None, since=None, until=None, author=None, host=None, name=None,
             where=None, hidden=False, min_priority=None, fuzzy=False) -> bool: ...
 def select(entries: Iterable[Entry], *, limit: int | None = None, **filters) -> Entries: ...
-class Entries(list): ...   # list of Entry with rows(), frame(), gallery(), __repr__, _repr_html_
+class Entries(list): ...   # list of Entry with rows(), frame(), gallery(), __repr__, _repr_html_,
+                           # and tag(), untag(), set_priority(), star(), hide(), note() for all of them
 ```
 
 - `text`: case-insensitive substring looked for in id, name, project, author, tags, notes and the
-  flattened metadata, one `dotted.key=value` line per value (so `points=41` matches). `host` and
-  `source` are not searched. Several words must all match.
+  flattened metadata, one `dotted.key=value` line per value (so `points=41` matches); for a renamed
+  entry also in the name it was sealed with. `host` and `source` are not searched. Several words
+  must all match. An entry keeps this text until its name, tags or notes change, which a program
+  that holds its entries (the GUI) searches about three times faster for.
 - `tags`: a tag or list of tags the entry must all carry; a tag written `!x` or `-x` must be absent.
   Tags are compared without regard to case.
 - `since`, `until`: date, datetime or ISO text compared with `created` (a bare date for `until`
@@ -511,6 +545,9 @@ class Entries(list): ...   # list of Entry with rows(), frame(), gallery(), __re
 - `Entries.rows()` gives one flat dict per entry (`id, name, project, created, author, host, tags,
   priority, notes, size, files` plus `meta.<dotted>` columns); `frame()` wraps it in a pandas
   DataFrame; `gallery(path=None, open_browser=True)` writes `display.gallery_page` and returns the path.
+- `Entries.tag`, `untag`, `set_priority`, `star`, `hide` and `note` make the change to every entry
+  of the list and return the list. An entry that cannot be changed does not keep the others from
+  it: all are tried, then one `DatmanError` names those that failed and why.
 
 ### display.py
 
@@ -592,6 +629,10 @@ attributes them to the nearest caller outside the package, so that Python shows 
 `DatmanError`, a sync with conflicts or errors, a `verify` that found problems, a discard that was
 declined and an update that could not be done; 2 for wrong arguments; 130 when interrupted.
 
+`batch` changes every entry its filters find. It lists them (ten at most) and asks first; without
+a terminal to ask in it changes nothing unless `-y` is given. Close matches of its words count only
+with `-z`: a command that changes what it finds does not guess.
+
 The command has to work in the shells people type into on Windows, and Git Bash is the strict one:
 it removes the backslashes of an unquoted path and expands `!`. So:
 
@@ -604,3 +645,94 @@ it removes the backslashes of an unquoted path and expands `!`. So:
 - a console is written to as it is, while a pipe or a file gets UTF-8 (unless `PYTHONIOENCODING`
   names another encoding) and each line as soon as it is written;
 - `python -m datman` is the same command, for a shell in which the environment is not active.
+
+### gui/
+
+`datman gui` serves one page to the browser of this computer. Three parts:
+
+| Part | Does |
+| --- | --- |
+| `gui/index.py` | `Index`: every entry of the local root in memory, kept in step with the data folder |
+| `gui/server.py` | `App`: what the page can ask and do, in plain values, without HTTP. `Server` and its handler: the HTTP around it |
+| `gui/static/` | the page: `index.html`, `app.css`, `app.js`. Plain DOM, no library, no build step |
+| `gui/__init__.py` | `run`: start a server or open the page of the one that runs |
+
+**Nothing is stored.** The GUI holds no database and writes no file of its own into a root. What it
+shows is read from the entry folders; what it changes goes through `Entry` (`tag`, `rename`,
+`edit_note`, ...), so a change made in the page is the same journal event as one made from Python.
+The only file it writes is `gui.json` next to the settings file: its port, its key and its process.
+
+**The index.** Reading every record and journal takes seconds in a grown store, so it is done once,
+by sixteen threads, a thousand entries at a time; the page shows what has been read so far. After
+that a *look* is one directory listing per month folder: an entry whose folder name or folder time
+differs from the last look is read again, one that is gone is dropped; a listing that fails drops
+nothing. A folder whose record cannot be used, or names another entry, is left out and counted.
+This rests on the folder
+stamp (above): every change datman makes to an entry sets the time of its folder. A look that took
+t seconds is trusted for 20 t and for 1.5 s at least, so looking costs a twentieth of one processor
+at most (about 0.1 s per look for 17,500 entries here). Folders that could not be read, 50 at most,
+are tried again at every look: the listing of an NTFS folder does not reliably tell that a file was
+added inside a subfolder. The page is told their number.
+
+**The interface** (`App`, and the same over HTTP as JSON):
+
+| Request | Gives |
+| --- | --- |
+| `GET /api/state` | `state()`: projects with counts, every tag, the roots, the version of the index, a problem if there is nothing to show, and `reading`: how far the first read is (set until the first look is done, so that "nothing yet" is not taken for "nothing") |
+| `GET /api/entries?q=&fuzzy=&project=&tag=&since=&until=&show=&sort=&offset=&limit=&ids=` | `entries(...)`: one page of the entries that pass the filters, their number, the tags they carry with counts, and on request the ids of all of them. Filtering is `query.select`: the page finds what `dm.find` finds. When no entry holds the words exactly, the close ones are given and `loose` says so. `show`: normal, starred, all, hidden. `sort`: priority, newest, oldest, name, largest |
+| `GET /api/entry?id=` | `entry(id)`: everything about one entry: metadata as it is, the notes one by one, the removed notes, files, origin, both folder paths, the journal in words |
+| `GET /api/entry/environment?id=` | the line of the environment log |
+| `GET /preview/ID`, `/thumb/ID` | the preview, whole or downscaled (Pillow, else whole); served to be cached for good, since a preview never changes |
+| `POST /api/act {ids, do, value}` | `act(...)`: one change to every named entry. `do`: tag, untag, priority, rename, note, edit_note, remove_note, restore_note. Eight entries are written at a time. Entries that could not be changed are named and the others changed. The answer carries a token for `undo` |
+| `POST /api/undo {token}` | `undo(token)`: the reverse of what that `act` changed, entry by entry (a tag is only taken from the entries that did not carry it before). The last 30 changes can be undone until the server stops |
+| `POST /api/reveal {id}` | open the entry folder in the file manager |
+| `GET /api/events` | a stream that tells the version of the index whenever it changes; the page then asks again |
+
+Listing and showing entries never touches the remote: the remote path of an entry is put together,
+not looked up, and the preview is taken from the local folder only. The one exception is the
+environment of an entry, asked for on a click, which `Entry.environment` may read from beside the
+remote copy. Changing reaches every copy, as `Entry` does it.
+
+**Who is answered.** The server binds 127.0.0.1. Beyond that:
+
+- every request must carry the key: in the header `X-Datman-Key`, or in the query (`?key=`), which
+  is how pictures and the event stream are asked for. `datman gui` opens the page with the key in
+  the address, and it stays there. The key is random, 32 characters, made once and kept in
+  `gui.json`, so the address is the same from one start to the next. It is not kept in a cookie: a
+  browser sends cookies to every server of the computer, whatever its port;
+- the `Host` header must name 127.0.0.1 or localhost with the port (a foreign name that resolves to
+  this computer is turned away), and an `Origin` header, if there is one, must be the page's own;
+- an answer that refuses closes the connection, so that what the refused request carried is never
+  read as a request of its own;
+- everything of an entry is put into the page as text, never as HTML, and the page allows scripts
+  from its own address only (`Content-Security-Policy`). A preview is served with a policy that
+  lets it run nothing, and an SVG as a file to download: it is shown inside the page, but never
+  opened as a page of its own. No answer lets a browser pass the address on (`Referrer-Policy`);
+- `/static/` serves three files by name from a fixed list (`app.js`, `app.css`, `icon.svg`). They
+  hold nothing private and need no key;
+- `/api/ping?nonce=N` needs no key either. It answers with HMAC-SHA256 of `port:N` under the key:
+  proof of holding the key that does not show it.
+
+**Two changes at once.** Changes to one entry are made one at a time (a lock per entry, taken from
+a fixed set of 64): what an entry was before a change, which is what undo goes back to, is then
+certain. A batch still writes eight entries at a time.
+
+**One per computer.** `run` first tries to bind the port of last time (8642 the first time). If
+that works, it serves. If the port is taken, it sends a random nonce to `/api/ping` there and
+opens that page only if the answer proves the key for that port; otherwise it takes another port.
+The key is therefore never sent to whoever holds the port, which may be another program or another
+user of the computer. Binding first means that a start never waits for an answer from a GUI that
+is not running.
+
+**Tabs.** A browser keeps six connections to one address open, and the event stream of a tab is
+one of them. A tab that is not looked at closes its stream and catches up when it is looked at
+again.
+
+**Limits.** The GUI shows the local root; entries that exist only on the remote appear after
+`datman sync` pulled their stubs. Undo is kept in memory. A change that could not reach the remote
+is passed on by the next sync, and the page does not say so. `datman gui` runs in the foreground of
+its terminal. On Linux and macOS the address with the key is an argument of the command that opens
+the browser, which other users of the computer can see in the process list for that moment. A
+script and the GUI that append to the journal of one entry in the same instant are not kept apart
+(two changes made in the GUI are): on Windows such a line can be torn, which readers skip and
+`verify` reports.
